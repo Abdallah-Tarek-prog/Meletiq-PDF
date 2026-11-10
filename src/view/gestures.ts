@@ -27,6 +27,21 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
     cancelAnimationFrame(autoFrame);
     auto?.marker.remove(); auto = null;
     sc.classList.remove('auto-scrolling');
+    sc.style.removeProperty('--auto-cursor');
+    shownDir = -2;
+  }
+
+  // One indicator only: the round marker shows where scrolling started, and the pointer is a plain
+  // arrow while still, or a small arrow pointing the way the page is moving.
+  let shownDir = -2;
+  function showDirection(dx: number, dy: number) {
+    const still = Math.abs(dx) <= 10 && Math.abs(dy) <= 10;
+    const dir = still ? -1 : Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) & 7;
+    if (dir === shownDir) return;
+    shownDir = dir;
+    if (dir < 0) { sc.style.setProperty('--auto-cursor', 'default'); return; }
+    const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24'><g transform='rotate(${dir * 45} 12 12)'><path d='M20 12 11 5v4.5H4v5h7V19z' fill='%23111' stroke='white' stroke-width='1.5' stroke-linejoin='round'/></g></svg>`;
+    sc.style.setProperty('--auto-cursor', `url("data:image/svg+xml,${svg.replace(/"/g, "'").replace(/#/g, '%23').replace(/</g, '%3C').replace(/>/g, '%3E')}") 12 12, all-scroll`);
   }
 
   function startAutoScroll(e: PointerEvent) {
@@ -40,6 +55,7 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
     const frame = (now: number) => {
       if (!auto || viewer.session !== auto.session || !sc.isConnected || document.hidden) { stopAutoScroll(); return; }
       const seconds = Math.min(32, now - last) / 1000; last = now;
+      showDirection(auto.x - auto.originX, auto.y - auto.originY);
       sc.scrollLeft += speed(auto.x - auto.originX) * seconds;
       sc.scrollTop += speed(auto.y - auto.originY) * seconds;
       autoFrame = requestAnimationFrame(frame);

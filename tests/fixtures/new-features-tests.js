@@ -673,6 +673,11 @@ await test('Holding the wheel and moving scrolls until it is let go; a click kee
   await wait(400);
   const during = sc.scrollTop;
   ok(during > 20, `it scrolled while held (${Math.round(during)} px)`);
+  const cur = sc.style.getPropertyValue('--auto-cursor');
+  ok(cur.includes('rotate(90'), `the pointer is one small arrow pointing down, not a second scroll symbol (${cur.slice(0, 60)})`);
+  const src = /url\("([^"]+)"\)/.exec(cur)?.[1];
+  const shape = new Image(); shape.src = src ?? '';
+  ok(await new Promise(res => { shape.onload = () => res(shape.width === 24); shape.onerror = () => res(false); }), 'the arrow picture is valid');
   await mid('mouseReleased', x, y + 90, false);
   await wait(80);
   const atRelease = sc.scrollTop;

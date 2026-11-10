@@ -796,7 +796,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .split-workspace .page-pill { left: 10px; bottom: 10px; }
 .split-workspace .zoom-pill { right: 10px; bottom: 60px; }
 .auto-scroll-origin { position: fixed; z-index: 1000; display: grid; place-items: center; width: 28px; height: 28px; transform: translate(-50%,-50%); pointer-events: none; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
-.viewer.auto-scrolling, .viewer.auto-scrolling * { cursor: all-scroll !important; }
+.viewer.auto-scrolling, .viewer.auto-scrolling * { cursor: var(--auto-cursor, default) !important; }
 .markdown-editor { display: flex; flex-direction: column; padding: 0; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-family: var(--font); line-height: 1.4; overflow: hidden; }
 .md-editor-top,.md-formatbar { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; padding: 5px; border-bottom: 1px solid var(--border); background: var(--surface); color: var(--text); font: 12px/1.3 var(--font); }
 .md-editor-top select { flex: 1; min-width: 90px; width: 90px; }
