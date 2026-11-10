@@ -24,7 +24,13 @@ export class PageView {
   el: HTMLElement;
   canvas: HTMLCanvasElement | null = null;
   detail: HTMLCanvasElement | null = null;
+  /** Where the sharp part sits, in page pixels at the zoom it was drawn for (detailScale). */
   detailBox: { x: number; y: number; w: number; h: number } | null = null;
+  detailScale = 0;
+  /** The page changed under the sharp part (a picture moved, say), so it must be drawn again. */
+  detailStale = false;
+  /** Each sharp-part drawing gets a number, so one that finishes late never replaces a newer one. */
+  detailRun = 0;
   textHost: HTMLElement;
   svg: SVGSVGElement;
   annotsG: SVGElement;
@@ -72,6 +78,8 @@ export class PageView {
     this.canvas = null;
     this.detail = null;
     this.detailBox = null;
+    this.detailScale = 0;
+    this.detailRun++;
   }
 }
 
@@ -216,7 +224,8 @@ export class Viewer {
       for (const id of c.pageIds ?? []) {
         if (id.startsWith('render:')) {
           const v = this.views.get(id.slice(7));
-          if (v) { v.needsRender = true; this.pump(); }
+          // The sharp part still shows the old page (a picture's old place), so it is redrawn too.
+          if (v) { v.needsRender = true; v.detailStale = true; v.detailRun++; this.pump(); }
           continue;
         }
         const v = this.views.get(id);
@@ -372,12 +381,27 @@ export class Viewer {
     v.svg.setAttribute('width', String(box.w));
     v.svg.setAttribute('height', String(box.h));
     v.annotsG.setAttribute('transform', `matrix(${v.vp.m.join(' ')})`);
+    this.fitDetail(v);
     v.textHost.style.setProperty('--total-scale-factor', String(this.scale));
     this.positionTextLayer(v);
     this.drawSelection(v);
     this.hooks.drawMatches?.(v);
     if (v.widgetsLoaded) buildWidgets(this, v);
     buildOwnFields(this, v);
+  }
+
+  /**
+   * The sharp part of a page drawn at another zoom is stretched with the page, like the base
+   * picture, so it never shows at its old size or place while a new one is drawn.
+   */
+  private fitDetail(v: PageView) {
+    const d = v.detail, b = v.detailBox;
+    if (!d || !b || !v.detailScale) return;
+    const k = this.scale / v.detailScale;
+    d.style.left = `${b.x * k}px`;
+    d.style.top = `${b.y * k}px`;
+    d.style.width = `${b.w * k}px`;
+    d.style.height = `${b.h * k}px`;
   }
 
   /** Where a page sits in the scroll area. Narrow rows are centred in the window. */
@@ -504,7 +528,7 @@ export class Viewer {
     let canvas: HTMLCanvasElement | null = null;
     try {
       const pdfPage = await session.pdfPage(v.page);
-      if (!this.views.has(v.page.id)) return;
+      if (this.views.get(v.page.id) !== v) return;
       this.applyRealSize(v);
 
       const css = viewportFor(v.page, scale);
@@ -524,13 +548,15 @@ export class Viewer {
       v.task = handle;
       await handle.promise;
       v.task = null;
-      if (!this.views.has(v.page.id) || this.session !== session) { canvas.width = 0; return; }
+      if (this.views.get(v.page.id) !== v || this.session !== session) { canvas.width = 0; return; }
 
       // Swap only when the new picture is ready, so zooming never flashes blank.
       const old = v.canvas;
       v.el.insertBefore(canvas, v.el.firstChild);
       v.canvas = canvas;
       if (old) { old.width = 0; old.height = 0; old.remove(); }
+      if (v.detail && v.detailScale !== scale) { v.detail.width = 0; v.detail.remove(); v.detail = null; v.detailBox = null; v.detailScale = 0; v.detailRun++; }
+      else if (v.detail) v.detailStale = true;
       v.renderedAt = scale;
       v.failed = false;
       v.el.classList.remove('failed');
@@ -600,9 +626,10 @@ export class Viewer {
     const x0 = Math.max(0, host.left - pageRect.left - 100), y0 = Math.max(0, host.top - pageRect.top - 100);
     const x1 = Math.min(pageRect.width, host.right - pageRect.left + 100), y1 = Math.min(pageRect.height, host.bottom - pageRect.top + 100);
     if (x1 <= x0 || y1 <= y0) return;
-    const b = v.detailBox;
+    const b = v.detail && v.detailScale === this.scale && !v.detailStale ? v.detailBox : null;
     const hostW = host.right - host.left, hostH = host.bottom - host.top;
     if (b && x0 >= b.x && y0 >= b.y && x1 <= b.x + b.w && y1 <= b.y + b.h && b.w >= Math.min(hostW, pageRect.width)) return;
+    const run = ++v.detailRun, scale = this.scale;
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let k = dpr;
@@ -618,13 +645,17 @@ export class Viewer {
     try {
       const pdfPage = await this.session.pdfPage(v.page);
       const ocg = v.page.source ? this.session.sources.get(v.page.source)?.ocg : undefined;
-      const handle = renderToCanvas(pdfPage, v.page, canvas, this.scale * k, { x: x0 * k, y: y0 * k }, ocg);
+      const handle = renderToCanvas(pdfPage, v.page, canvas, scale * k, { x: x0 * k, y: y0 * k }, ocg);
       await handle.promise;
-      if (!this.views.has(v.page.id) || v.renderedAt !== this.scale) { canvas.width = 0; return; }
+      // Zoomed again, or a newer sharp part was started meanwhile: this one is out of date.
+      if (this.views.get(v.page.id) !== v || run !== v.detailRun || this.scale !== scale || v.renderedAt !== scale || !v.canvas) { canvas.width = 0; return; }
       const old = v.detail;
-      v.canvas?.after(canvas);
+      v.canvas.after(canvas);
       v.detail = canvas;
       v.detailBox = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      v.detailScale = scale;
+      v.detailStale = false;
+      canvas.dataset.scale = String(scale);
       if (old) { old.width = 0; old.remove(); }
     } catch (err) {
       canvas.width = 0;
@@ -652,10 +683,7 @@ export class Viewer {
     clearTimeout(this.rerenderTimer);
     this.rerenderTimer = window.setTimeout(() => {
       for (const v of this.views.values()) {
-        if (v.renderedAt !== this.scale) {
-          v.needsRender = true;
-          if (v.detail) { v.detail.width = 0; v.detail.remove(); v.detail = null; v.detailBox = null; }
-        }
+        if (v.renderedAt !== this.scale) v.needsRender = true;
       }
       this.pump();
     }, 130);

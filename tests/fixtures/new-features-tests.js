@@ -605,5 +605,58 @@ await test('Keyboard: arrows work from the toolbar, Left and Right turn pages, S
   app.viewer.setLayout('continuous');
 });
 
+// ---- 11. Zooming far in and out ----
+
+await test('Zooming in and out never leaves a page drawn at the wrong size, and a moved picture leaves no copy', async () => {
+  const s = await openFixture('other-editor.pdf');
+  const page = s.pages[0];
+  await until(() => page.annots.some(a => a.kind === 'image'), 8000, 'the picture');
+  const sc = app.viewer.scroller;
+  const wrong = () => {
+    const bad = [];
+    for (const v of app.viewer.views.values()) {
+      const details = v.el.querySelectorAll('canvas.detail'), bases = v.el.querySelectorAll('canvas.base');
+      if (details.length > 1 || bases.length > 1) bad.push(`${bases.length} pictures and ${details.length} sharp parts on one page`);
+      const d = details[0], b = v.detailBox;
+      if (d && b) {
+        const k = app.viewer.scale / v.detailScale;
+        if (Math.abs(parseFloat(d.style.left) - b.x * k) > 1 || Math.abs(parseFloat(d.style.width) - b.w * k) > 1) bad.push('the sharp part is not in step with the zoom');
+      }
+    }
+    return bad;
+  };
+  // Hold Ctrl (as a mouse user does) and turn the wheel in bursts, far in and back out.
+  await window.__cdp('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17, modifiers: 2 });
+  let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const problems = [];
+  let sawSharp = false;
+  for (let round = 0; round < 30; round++) {
+    const r = sc.getBoundingClientRect();
+    const x = r.left + r.width * (0.3 + 0.4 * rnd()), y = r.top + r.height * (0.3 + 0.4 * rnd());
+    const dir = app.viewer.scale > 7 ? 1 : app.viewer.scale < 1.5 ? -1 : (rnd() < 0.5 ? -1 : 1);
+    for (let i = 0, n = 1 + Math.floor(rnd() * 5); i < n; i++) { await window.__cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY: dir * 120, modifiers: 2 }); await wait(rnd() * 50); }
+    await wait(rnd() * 450);
+    sawSharp ||= [...app.viewer.views.values()].some(v => v.detail);
+    problems.push(...wrong());
+  }
+  await window.__cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
+  ok(sawSharp, 'the zoom reached the range where a sharp part is drawn');
+  ok(!problems.length, `drawn wrongly: ${[...new Set(problems)].join('; ')}`);
+  // At high zoom, move the picture: the sharp part is drawn again, so its old place is empty.
+  const pic = page.annots.find(a => a.kind === 'image');
+  const r = sc.getBoundingClientRect();
+  app.viewer.zoomAt(6, r.left + r.width / 2, r.top + r.height / 2);
+  await reveal(page, 380, 348);
+  await settle(); await wait(800);
+  const v = app.viewer.views.get(page.id);
+  await until(() => v.detail && !v.detailStale, 6000, 'the sharp part at 600%');
+  const before = v.detail;
+  s.replaceAnnot(page, pic, { ...pic, ghost: undefined, rect: [pic.rect[0] - 120, pic.rect[1], pic.rect[2] - 120, pic.rect[3]] }, 'Move');
+  await until(() => v.detail && v.detail !== before && !v.detailStale, 6000, 'the sharp part drawn again');
+  await window.__shot('zoom-picture-moved');
+  ok(!wrong().length, 'still drawn in step after the move');
+  app.viewer.setFit('width');
+});
+
 await closeAll();
 export default { summary: { passed: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length }, results };
