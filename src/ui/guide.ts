@@ -61,7 +61,7 @@ const SLIDES: Slide[] = [
   },
   {
     id: 'move', title: 'Move around freely', lead: 'Pinch the touchpad, or hold Ctrl and turn the wheel, to zoom right where the pointer is.',
-    points: ['Click the mouse wheel once, then move the pointer to scroll. Click it again to stop. Hold Space and drag to pan.', 'On a touch screen, one finger moves and two fingers zoom.', 'In Settings, the mouse wheel can zoom without Ctrl.'],
+    points: ['Hold the mouse wheel down and move to scroll, or click it once and click again to stop. Hold Space and drag to pan.', 'On a touch screen, one finger moves and two fingers zoom.', 'In Settings, the mouse wheel can zoom without Ctrl.'],
     isNew: true,
     art: () => el('ga-art', el('ga-zoom', page(line(70), line(85), line(60)), el('ga-pinch', h('span', null), h('span', null)))),
   },

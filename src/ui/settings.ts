@@ -247,7 +247,7 @@ function pages(app: App): HTMLElement {
     h('div', { class: 'st-tips' },
       h('h3', { class: 'st-sub' }, 'Ways to move around'),
       h('ul', null,
-        h('li', null, 'Click the mouse wheel, then move the pointer to scroll. Click the wheel again to stop. Hold Space and drag to pan.'),
+        h('li', null, 'Hold the mouse wheel down and move the pointer to scroll; let go to stop. Or click the wheel once, move to scroll, and click again to stop. Hold Space and drag to pan.'),
         h('li', null, 'Keyboard: arrows scroll, Left and Right turn the page when it fits the window, Space scrolls a screen (Shift+Space goes back), Ctrl+G goes to a page number, and Alt+Left returns to where you were before a jump.'),
         h('li', null, 'Pinch on the touchpad, or hold Ctrl and turn the wheel, to zoom right where the pointer is.'),
         h('li', null, 'On a touch screen, one finger moves the page and two fingers pinch to zoom.'),

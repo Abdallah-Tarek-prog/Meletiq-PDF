@@ -15,7 +15,12 @@ export interface GestureHooks {
 
 export function installGestures(viewer: Viewer, hooks: GestureHooks) {
   const sc = viewer.scroller;
-  let auto: { session: Viewer['session']; x: number; y: number; originX: number; originY: number; marker: HTMLElement } | null = null;
+  /**
+   * held: the wheel is still pressed. moved: the pointer went past the still zone while it was held,
+   * which makes this hold-to-scroll: letting go of the wheel stops, as in Windows and browsers.
+   * A quick click without moving keeps scrolling until the next click.
+   */
+  let auto: { session: Viewer['session']; x: number; y: number; originX: number; originY: number; marker: HTMLElement; held: boolean; moved: boolean } | null = null;
   let autoFrame = 0;
 
   function stopAutoScroll() {
@@ -28,7 +33,7 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
     hooks.cancelDrawing(); stopDrag?.(); cancelAnimationFrame(flick);
     const marker = h('div', { class: 'auto-scroll-origin', 'aria-hidden': 'true', style: { left: `${e.clientX}px`, top: `${e.clientY}px` } }, icon('autoScroll', 18));
     document.body.append(marker);
-    auto = { session: viewer.session, x: e.clientX, y: e.clientY, originX: e.clientX, originY: e.clientY, marker };
+    auto = { session: viewer.session, x: e.clientX, y: e.clientY, originX: e.clientX, originY: e.clientY, marker, held: true, moved: false };
     sc.classList.add('auto-scrolling');
     let last = performance.now();
     const speed = (delta: number) => Math.sign(delta) * Math.min(1800, Math.pow(Math.max(0, Math.abs(delta) - 10), 1.3) * 1.8);
@@ -42,7 +47,18 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
     autoFrame = requestAnimationFrame(frame);
   }
 
-  window.addEventListener('pointermove', e => { if (auto && e.pointerType === 'mouse') { auto.x = e.clientX; auto.y = e.clientY; } }, true);
+  window.addEventListener('pointermove', e => {
+    if (!auto || e.pointerType !== 'mouse') return;
+    auto.x = e.clientX; auto.y = e.clientY;
+    // The wheel was let go where the page could not hear it.
+    if (auto.held && (e.buttons & 4) === 0) { auto.held = false; if (auto.moved) stopAutoScroll(); return; }
+    if (auto.held && Math.hypot(auto.x - auto.originX, auto.y - auto.originY) > 14) auto.moved = true;
+  }, true);
+  window.addEventListener('pointerup', e => {
+    if (!auto || e.button !== 1 || !auto.held) return;
+    auto.held = false;
+    if (auto.moved) stopAutoScroll();
+  }, true);
   window.addEventListener('pointerdown', e => {
     if (!auto) return;
     stopAutoScroll();

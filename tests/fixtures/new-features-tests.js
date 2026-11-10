@@ -658,5 +658,56 @@ await test('Zooming in and out never leaves a page drawn at the wrong size, and 
   app.viewer.setFit('width');
 });
 
+// ---- 12. Scrolling with the wheel pressed, and wheel turns while panning ----
+
+await test('Holding the wheel and moving scrolls until it is let go; a click keeps scrolling; turning the wheel while panning does not jump back', async () => {
+  const s = await openFixture('normal.pdf');
+  app.setMode('view'); app.tools.setTool('hand');
+  const sc = app.viewer.scroller, r = sc.getBoundingClientRect();
+  const x = r.left + r.width / 2, y = r.top + r.height / 2;
+  const mid = (type, px, py, held) => window.__cdp('Input.dispatchMouseEvent', { type, x: px, y: py, button: type === 'mouseMoved' ? 'none' : 'middle', buttons: held ? 4 : 0, clickCount: 1 });
+  // Hold and move: scrolls while held, stops when let go.
+  await mid('mouseMoved', x, y, false);
+  await mid('mousePressed', x, y, true);
+  for (let i = 1; i <= 6; i++) { await mid('mouseMoved', x, y + i * 15, true); await wait(30); }
+  await wait(400);
+  const during = sc.scrollTop;
+  ok(during > 20, `it scrolled while held (${Math.round(during)} px)`);
+  await mid('mouseReleased', x, y + 90, false);
+  await wait(80);
+  const atRelease = sc.scrollTop;
+  await mid('mouseMoved', x, y + 120, false);
+  await wait(400);
+  ok(Math.abs(sc.scrollTop - atRelease) < 3 && !document.querySelector('.auto-scroll-origin'), `letting go stopped it (moved ${Math.round(sc.scrollTop - atRelease)} px more)`);
+  // A quick click: keeps scrolling after release until the next click.
+  sc.scrollTop = 0; await wait(100);
+  await mid('mouseMoved', x, y, false);
+  await mid('mousePressed', x, y, true);
+  await mid('mouseReleased', x, y, false);
+  await mid('mouseMoved', x, y + 80, false);
+  await wait(500);
+  const a = sc.scrollTop;
+  ok(a > 20 && document.querySelector('.auto-scroll-origin'), `a click keeps scrolling (${Math.round(a)} px)`);
+  await mid('mousePressed', x, y + 80, true);
+  await mid('mouseReleased', x, y + 80, false);
+  await wait(300);
+  const b = sc.scrollTop; await wait(300);
+  ok(Math.abs(sc.scrollTop - b) < 2 && !document.querySelector('.auto-scroll-origin'), 'a second click stops it');
+  // Panning with the left button while turning the wheel: the page does not jump back.
+  sc.scrollTop = 400; await wait(100);
+  const [bx, by] = await reveal(s.pages[0], 470, 420);
+  await mouse('mouseMoved', bx, by, { up: true });
+  await mouse('mousePressed', bx, by);
+  await mouse('mouseMoved', bx, by - 20);
+  const before = sc.scrollTop;
+  await window.__cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: bx, y: by - 20, deltaX: 0, deltaY: 300, buttons: 1 });
+  await wait(250);
+  const afterWheel = sc.scrollTop;
+  await mouse('mouseMoved', bx, by - 30);
+  await mouse('mouseReleased', bx, by - 30);
+  ok(afterWheel > before + 100, `the wheel scrolled during the drag (${Math.round(afterWheel - before)} px)`);
+  ok(Math.abs(sc.scrollTop - (afterWheel + 10)) < 4, `the drag carried on from there instead of jumping back (${Math.round(sc.scrollTop - afterWheel)} px)`);
+});
+
 await closeAll();
 export default { summary: { passed: results.filter(r => r.ok).length, failed: results.filter(r => !r.ok).length }, results };
