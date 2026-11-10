@@ -75,6 +75,57 @@ export class PageView {
   }
 }
 
+/**
+ * Keeps a text selection steady while dragging over the gaps between words and lines. Without it
+ * the browser snaps the selection to the start or end of the page whenever the pointer is over
+ * blank space. The same approach as the PDF engine's own viewer: while selecting, an invisible
+ * end-of-text block covers the page and sits right after the words being selected.
+ */
+let selectionGuard = false;
+function guardTextSelection() {
+  if (selectionGuard) return;
+  selectionGuard = true;
+  let previous: Range | null = null;
+  const reset = (layer: Element) => {
+    layer.classList.remove('selecting');
+    const end = layer.querySelector(':scope .endOfContent') as HTMLElement | null;
+    if (end && end.parentElement !== layer) layer.append(end);
+  };
+  const resetAll = () => { for (const l of document.querySelectorAll('.textLayer.selecting')) reset(l); previous = null; };
+  document.addEventListener('pointerdown', e => {
+    const layer = (e.target as Element | null)?.closest?.('.textLayer');
+    if (layer && (e.target as Element).closest('span')) layer.classList.add('selecting');
+  }, true);
+  document.addEventListener('pointerup', resetAll);
+  window.addEventListener('blur', resetAll);
+  document.addEventListener('selectionchange', () => {
+    const sel = document.getSelection();
+    if (!sel || !sel.rangeCount) { resetAll(); return; }
+    const range = sel.getRangeAt(0);
+    const layers = [...document.querySelectorAll('.textLayer')];
+    const active = new Set(layers.filter(l => range.intersectsNode(l)));
+    for (const l of layers) { if (!active.has(l)) reset(l); }
+    if (!active.size || ![...active].some(l => l.classList.contains('selecting'))) { previous = range.cloneRange(); return; }
+    const moveStart = !!previous && (range.compareBoundaryPoints(Range.END_TO_END, previous) === 0 || range.compareBoundaryPoints(Range.START_TO_END, previous) === 0);
+    let anchor: Node | null = moveStart ? range.startContainer : range.endContainer;
+    if (anchor?.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+    if (!moveStart && range.endOffset === 0 && anchor) {
+      // The selection ends at the very start of a word: the end block goes after the previous word.
+      do {
+        while (anchor && !anchor.previousSibling) anchor = anchor.parentNode;
+        anchor = anchor?.previousSibling ?? null;
+      } while (anchor && !anchor.childNodes.length);
+    }
+    const parent = (anchor as Element | null)?.parentElement;
+    const layer = parent?.closest('.textLayer');
+    const end = layer?.querySelector('.endOfContent') as HTMLElement | null;
+    if (anchor && parent && layer && end && layer.contains(parent) && layer.classList.contains('selecting')) {
+      parent.insertBefore(end, moveStart ? anchor : anchor.nextSibling);
+    }
+    previous = range.cloneRange();
+  });
+}
+
 export interface ViewerHooks {
   onScale?(scale: number): void;
   onPage?(index: number): void;
@@ -110,6 +161,7 @@ export class Viewer {
     host.addEventListener('scroll', () => this.schedule(), { passive: true });
     this.ro = new ResizeObserver(() => { if (this.session) this.relayout(true); });
     this.ro.observe(host);
+    guardTextSelection();
     // Zooming and moving with the wheel, touchpad, middle button and fingers: see gestures.ts.
   }
 
@@ -124,6 +176,9 @@ export class Viewer {
     this.off?.();
     this.off = null;
     this.clearViews();
+    // Back and forward belong to the document they were made in.
+    this.backStack = [];
+    this.forwardStack = [];
     this.session = session;
     this.current = saved && session ? Math.max(0, Math.min(saved.page, session.pages.length - 1)) : 0;
     // Rows belong to the previous document; never use them as the new document's scroll anchor.
@@ -391,6 +446,7 @@ export class Viewer {
 
   /** Adds to or takes away from the selection, as Ctrl+click does. */
   toggleSelect(pageId: string, annotId: string) {
+    if (this.session?.pageById(pageId)?.annots.find(a => a.id === annotId)?.flat) return;
     if (!this.selection || this.selection.pageId !== pageId) { this.select(pageId, annotId); return; }
     if (this.selection.annotId === annotId) {
       const next = [...this.extra][0];
@@ -410,6 +466,8 @@ export class Viewer {
   }
 
   select(pageId: string | null, annotId?: string) {
+    // A flattened object is part of the page now, so it cannot be chosen (from a list, say).
+    if (pageId && annotId && this.session?.pageById(pageId)?.annots.find(a => a.id === annotId)?.flat) { pageId = null; annotId = undefined; }
     const prev = this.selection;
     this.extra.clear();
     this.selection = pageId && annotId ? { pageId, annotId } : null;
@@ -518,6 +576,10 @@ export class Viewer {
         container: v.textHost,
         viewport: pdfPage.getViewport({ scale: this.scale, rotation: (v.page.baseRotate + v.page.rotate) % 360 }),
       });
+      // The engine sizes the layer with a formula of its own, which left it squashed into the top of
+      // the page until the next zoom: words could not be selected where they show, and a press on
+      // them panned instead. The layer gets the page's real size back straight away.
+      this.positionTextLayer(v);
       v.textLayer = layer;
       await layer.render();
       v.textHost.append(h('div', { class: 'endOfContent' }));
@@ -628,10 +690,48 @@ export class Viewer {
     }
   }
 
-  goTo(index: number, offsetTop = 0) {
+  /** Places visited before a jump, for Alt+Left (back) and Alt+Right (forward). */
+  private backStack: { page: number; offset: number }[] = [];
+  private forwardStack: { page: number; offset: number }[] = [];
+
+  /** Where the view is now: a page, and how far down that page's row it is scrolled. */
+  private spot(): { page: number; offset: number } {
+    const row = this.rows[this.rowOf[this.current]];
+    return { page: this.current, offset: this.layout === 'single' || !row ? this.scroller.scrollTop : this.scroller.scrollTop - (row.y - GAP) };
+  }
+
+  /** Back to where the view was before the last jump. Returns false when there is nowhere to go back to. */
+  back(): boolean {
+    const to = this.backStack.pop();
+    if (!to) return false;
+    this.forwardStack.push(this.spot());
+    this.goTo(to.page, to.offset, false);
+    if (this.layout === 'single') this.scroller.scrollTop = to.offset;
+    return true;
+  }
+
+  forward(): boolean {
+    const to = this.forwardStack.pop();
+    if (!to) return false;
+    this.backStack.push(this.spot());
+    this.goTo(to.page, to.offset, false);
+    if (this.layout === 'single') this.scroller.scrollTop = to.offset;
+    return true;
+  }
+
+  /**
+   * Shows a page. A jump of more than one page (a link, the outline, search, a page number) is
+   * remembered, so Alt+Left comes back; pass remember to choose explicitly.
+   */
+  goTo(index: number, offsetTop = 0, remember?: boolean) {
     const pages = this.session?.pages;
     if (!pages?.length) return;
     const i = Math.max(0, Math.min(pages.length - 1, index));
+    if (remember ?? Math.abs(i - this.current) >= 2) {
+      this.backStack.push(this.spot());
+      if (this.backStack.length > 50) this.backStack.shift();
+      this.forwardStack.length = 0;
+    }
     this.current = i;
     this.hooks.onPage?.(i);
     if (this.layout === 'single') {

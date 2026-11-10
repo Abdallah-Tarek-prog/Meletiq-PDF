@@ -147,8 +147,10 @@ await test('A selected line has two end handles; each end moves alone, may cross
   const [ax, ay] = screen(page, 250, 550);
   await click(ax, ay);
   ok(app.viewer.selection?.annotId === line.id, 'clicking the arrow in Pan selects it');
-  const handles = [...document.querySelectorAll('.selection .sel-handle')];
-  ok(handles.length === 2 && handles.every(hd => hd.hasAttribute('data-end')), `${handles.length} handles shown`);
+  // Two end handles, plus the diamond in the middle that bends the line (added 2026-11-10).
+  const handles = [...document.querySelectorAll('.selection .sel-end')];
+  ok(handles.length === 2 && handles.every(hd => hd.hasAttribute('data-end')), `${handles.length} end handles shown`);
+  ok(document.querySelectorAll('.selection .sel-bend').length === 1, 'and one bend handle');
   const [x0, y0] = screen(page, 150, 600), [x1, y1] = screen(page, 350, 500);
   const h0 = handles[0].getBoundingClientRect(), h1 = handles[1].getBoundingClientRect();
   ok(Math.hypot(h0.left + h0.width / 2 - x0, h0.top + h0.height / 2 - y0) < 2, 'first handle sits on the first end');
@@ -191,8 +193,8 @@ await test('On a turned page, line handles sit on the ends and each end moves al
   s.addAnnots(page, [line], 'Add line');
   app.viewer.select(page.id, line.id); app.onSelection();
   await wait(30);
-  const handles = [...document.querySelectorAll('.selection .sel-handle')];
-  ok(handles.length === 2, `${handles.length} handles on the turned page`);
+  const handles = [...document.querySelectorAll('.selection .sel-end')];
+  ok(handles.length === 2, `${handles.length} end handles on the turned page`);
   const centre = el => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
   const e0 = screen(page, 150, 300), e1 = screen(page, 400, 550);
   ok(Math.hypot(centre(handles[0])[0] - e0[0], centre(handles[0])[1] - e0[1]) < 2, 'first handle on the first end');

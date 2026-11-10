@@ -77,7 +77,7 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 
 | Feature | What the user sees | Status |
 |---|---|---|
-| Full-screen page editor | The Pages button fills the window with large pages. Tick pages to rotate, duplicate, extract or delete. Drag to reorder. A round + inserts a PDF, a picture or new pages. Settings can switch the button back to the side list | ✅ |
+| Full-screen page editor | The Pages button fills the window with large pages. Tick pages to rotate, duplicate, extract or delete. Drag to reorder (see the 2026-11-10 update). A round + inserts a PDF, a picture or new pages. Settings can switch the button back to the side list | ✅ |
 | Create document | The + beside the tabs: Browse file or Create document. Blank, lined, narrow lined, grid, dotted, graph, Cornell notes or music staff; A4, Letter, A5, A3, Legal or Tabloid; portrait or landscape; up to 500 pages. Or a PDF from pictures. The lines are sharp vector lines | ✅ |
 | Insert pages | The same papers, inserted before or after a page, or at the end | ✅ |
 | Pen shortcut from Read | I opens Edit with the pen, even right after typing a thickness | ✅ |
@@ -88,6 +88,22 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 | Feature guide | Twelve illustrated steps on what PDFy does differently. Opens on the first start and once after each update. Also in Settings and More | ✅ |
 | Collections | Named, coloured collections on Home also appear as collapsible tab groups. Rename or recolour a group, drag documents between groups, or close a group while keeping its saved file links. Only a link is kept, never a copy | ✅ |
 | Wording | Status texts are full sentences | ✅ |
+
+## 1d. The 2026-11-10 update
+
+| Feature | What the user sees | Status |
+|---|---|---|
+| Curved, double and control arrows | Edit → Shapes → Lines and arrows: Line, Arrow, Double arrow, Curved line, Curved arrow and Control arrow. A curve is drawn by dragging from start to end; a diamond in its middle bends it (double-click it to straighten). Any line or arrow can be bent the same way. The control arrow passes smoothly through points you click; each point can be dragged afterwards. Saved as curves other PDF apps show | ✅ |
+| Line styles and arrowheads | The style bar has Line (solid, dashed, dotted) for lines, arrows and outlined shapes, and Heads (none, end, start, both) for any line, curve or polyline. Saved so other apps show them too | ✅ |
+| Text that does not fit | A text box or callout made too small shows the lines that fit and ends the last one in "…", on screen, when printed and in the saved file | ✅ |
+| Word lookup only when asked | Selecting text never opens the dictionary. With Word lookup on, a double-click does; the book button over a selection and D always do | ✅ |
+| Page editor reordering | Press a page and move it, with a mouse, pen or (after holding a moment) a finger. The page lifts and follows the pointer, the others slide aside to show where it lands, and the list scrolls near its edges. Tick several to move them together. Keyboard: arrows move between pages, Space ticks, Ctrl+arrows move the ticked pages, Ctrl+Home/End send them to the start or end. "Move to…" sends them to a page number | ✅ |
+| Pan and text selection | The page's invisible text sat squashed at the top of each newly shown page until the next zoom, so presses on words panned instead of selecting. Fixed. Pressing in the gap between words or just beside a line now selects text; a lost mouse release can no longer leave Pan stuck; pen strokes and lines only take clicks on themselves, so words under a circled passage stay selectable | ✅ |
+| Flatten some objects | Right-click an object → Flatten into the page, or the Flatten button when objects are chosen. Actions → Flatten some… flattens chosen kinds (pen drawings, lines and arrows, shapes, text boxes, highlights, pictures, notes, measurements) on this page or every page, including annotations from other apps. The rest stay editable. Undo works until saving | ✅ |
+| Pictures from other apps | A picture another PDF app placed (usually as a stamp) stays a picture when moved or resized, instead of turning into a "Stamp" box, and is saved with its original look at full quality | ✅ |
+| Auto-correct | Fixes common slips as you type in text boxes, callouts, comments, replies and Markdown notes: misspellings ("teh"), missing apostrophes ("dont"), a lone "i", "THe", and a capital at the start of each sentence. English words only; Arabic is left as typed. Backspace straight after a correction puts back what was typed and that word is left alone from then on. Settings → Typing and auto-correct turns each part off | ✅ |
+| Two panes: resize and float | A bar between the two panes drags to share the space (double-click for half and half; arrow keys when it has the keyboard). The layout button on the second pane's tab bar, or View, chooses Side by side, Top and bottom, or Floating window: the second document in a window that moves by its tab bar and resizes from any edge or corner. Double-click its tab bar to dock it again. Remembered | ✅ |
+| Keyboard navigation | Arrows and Page Up/Down scroll even when a toolbar button has the keyboard. Left and Right turn the page when it is not wider than the window. Tap Space for a screen down (Shift+Space up), hold it to pan. Ctrl+G goes to a page number. Alt+Left returns to where you were before a jump (link, outline, search, page number) and Alt+Right goes forward. With an object chosen, Tab and Shift+Tab move to the next or previous one and Enter edits it. In One page view the arrows carry on to the next page | ✅ |
 
 ## 1b. Study tools (added 2026-11-05)
 
@@ -103,7 +119,7 @@ All of these are on the **Edit** toolbar, beside the text tools (they had their 
 | Any installed font | The font picker lists every font on this PC, 365 on this one, each shown in its own letters. Star to keep at the top. Add your own font files; they are kept and embedded in saved files | ✅ |
 | Any colour | Colour field, hue bar, hex and RGB codes, eyedropper for anywhere on screen, ready-made palettes, recent and starred colours | ✅ |
 | Quick setups | One click sets fonts, colours, note look, page colours and word lookup: Study notes, Exam revision, Clean report, Night reading, Arabic notes. Save your own. They never change the interface theme | ✅ |
-| Word lookup | Turn it on, then double-click or select a word. A pop-up shows UK and US pronunciation with play buttons, Arabic meanings right to left, and English meanings with examples. Also on the selection bar, the right-click menu and Ctrl+L | ✅ |
+| Word lookup | Turn it on, then double-click a word. Selecting text alone never opens it. A pop-up shows UK and US pronunciation with play buttons, Arabic meanings right to left, and English meanings with examples. Also on the selection bar, the right-click menu and D | ✅ |
 | Cambridge, Oxford and Longman inside the pop-up | When online, the pop-up reads each publisher's own page for the word and lays it out in tabs: headword, part of speech, level, UK and US pronunciation, numbered meanings with signposts, and examples. Cambridge English–Arabic adds an Arabic translation for each meaning. Oxford's other entries (such as the verb) are one click. In the real app each page took 0.45 to 0.75 s | ✅ |
 | Open the publisher's page | One click opens the full page in a small PDFy window, plus Reverso example sentences and whole-sentence translation | ✅ |
 | Pin to the side | The pop-up can stay open at the side of the window while you read | ✅ |
@@ -160,7 +176,7 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Read aloud | 🔵 |
 | Full screen | ✅ |
 | Right-click menus on pages, objects and thumbnails | ✅ |
-| Shortcuts list (F1), Home, End, Space to pan, Ctrl+A for page text | ✅ |
+| Shortcuts list (F1), Home, End, Space to pan or scroll, Ctrl+G, Alt+Left back, Ctrl+A for page text | ✅ |
 | Recent files, recently closed (kept 7 days, reopen at the same page, Ctrl+Shift+T) and collections, on the Home screen | ✅ |
 | Print | Prepares every page with your edits. Sending to a real printer is not tested | 🟡 |
 | Password-protected PDFs open | ✅ |
@@ -172,8 +188,9 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Highlight, underline, strikeout, squiggly | ✅ |
 | Freehand pen and marker | ✅ |
 | Eraser | ✅ |
-| Rectangle, ellipse, line, arrow | ✅ |
+| Rectangle, ellipse, line, arrow, double arrow, curved line and arrow, control arrow | ✅ |
 | Polygon, polyline, cloud | ✅ |
+| Dashed and dotted lines | ✅ |
 | Text box, with font, bold, italic | ✅ |
 | Arabic, Cyrillic, Greek and other languages saved as real, selectable text | ✅ |
 | Chinese, Japanese, Korean text saves as a sharp picture, so it is not selectable | 🟡 |
@@ -191,7 +208,7 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Undo and redo | ✅ |
 | Comments list | ✅ |
 | Export and import annotations (XFDF) | ✅ |
-| Flatten annotations, including ones from other apps | ✅ |
+| Flatten annotations, including ones from other apps: all at once, chosen ones, or chosen kinds | ✅ |
 | Add web link | ✅ |
 | File attachments, for the whole document | ✅ |
 | File attachment pinned to a spot on a page | ✅ |
@@ -325,6 +342,7 @@ Adobe's own matrix could not be fully read, so treat this list as close, not exh
 - **Real websites:** the theme scores above (`node tests/real-web-test.mjs`).
 - **Real mouse and keyboard:** 25 tests that move the mouse, drag and type as a person would, including on rotated pages (`node tests/browser-run.mjs --ui`).
 - **The 2026-11-06 update:** 22 tests in a hidden Edge window (`node tests/browser-run.mjs --update`), plus screenshots of every new screen (`--update-visual`). Pen, touch and touchpad input are simulated events, not a real tablet.
+- **The 2026-11-10 update:** 10 tests with real mouse and keyboard input in a hidden Edge window, each saving and reading back where it matters (`node tests/browser-run.mjs --fixture new-features-tests.js`). `node tests/make-stamp-fixture.mjs` makes the test file with another app's picture stamp.
 - **Study tools:** 26 tests in a hidden Edge window (`node tests/browser-run.mjs --study`), including reading the three publishers' live pages, and 18 in the real exe, including vector saving, the Windows font list, the publishers' pages and recordings, and the reference window (`node tests/study-host-test.mjs`). The live-page tests need the internet.
 
 ---

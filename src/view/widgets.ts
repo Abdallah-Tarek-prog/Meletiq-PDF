@@ -1,6 +1,8 @@
 // Things already inside the PDF: form fields, links and existing annotations.
 
-import type { PDFPageProxy } from '../core/engine';
+import { openPdf, type PDFPageProxy } from '../core/engine';
+import { annotationLooks } from '../core/jobs';
+import { curveFromSamples } from '../core/geometry';
 import { pointsBounds, toScreen, uid, type Annot, type Kind, type PageRef } from '../core/model';
 import type { Session } from '../core/session';
 import { readMarker } from '../study/markdown';
@@ -42,6 +44,7 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
     for (const id of a.importedReplies ?? []) represented.add(id);
   }
   const added: Annot[] = [];
+  const foreign: Annot[] = [];
   // Replies and review states are attached to their parent, not shown as separate comments.
   const threads = new Map<string, any[]>();
   for (const d of list) if (d.inReplyTo) (threads.get(d.inReplyTo) ?? threads.set(d.inReplyTo, []).get(d.inReplyTo)!).push(d);
@@ -120,12 +123,87 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
       const b = pointsBounds(a.pts);
       if (!Number.isFinite(b[0])) delete a.pts;
     }
+    // Arrowheads and dashes, so an edited line keeps them.
+    if (Array.isArray(d.lineEndings) && (kind === 'line' || kind === 'polyline')) {
+      const start = d.lineEndings[0] && d.lineEndings[0] !== 'None', end = d.lineEndings[1] && d.lineEndings[1] !== 'None';
+      if (start || end) {
+        if (kind === 'line') a.kind = 'arrow';
+        a.heads = start && end ? 'both' : start ? 'start' : 'end';
+      }
+    }
+    if (d.borderStyle?.style === 2 && ['line', 'arrow', 'polyline', 'rect', 'ellipse', 'polygon'].includes(a.kind)) a.dash = Number(d.borderStyle.dashArray?.[0]) < 0.1 ? 'dot' : 'dash';
+    // Curves this app saved come back as the curves they were, not as dozens of points.
+    if (kind === 'polyline' && a.pts) {
+      const curve = curveFromSamples(a.pts);
+      if (curve && 'bend' in curve) {
+        a.kind = a.heads && a.heads !== 'none' ? 'arrow' : 'line';
+        a.pts = [a.pts[0], a.pts[1], a.pts[a.pts.length - 2], a.pts[a.pts.length - 1]];
+        a.bend = curve.bend;
+      } else if (curve) { a.pts = curve.points; a.smooth = true; }
+    }
+    // Flattened before the app closed unexpectedly, and recovered since.
+    if (page.flatGhosts?.includes(d.id)) a.flat = true;
+    // Pictures other apps placed as stamps (and stamps from earlier saves) are given their own
+    // look before they can be chosen, so moving one never turns it into a plain "Stamp" box.
+    if (kind === 'stamp' && !marked) { foreign.push(a); continue; }
     added.push(a);
   }
+  delete page.flatGhosts;
   if (added.length) {
     page.annots = [...added, ...page.annots];
     session.emit({ kind: 'annots', pageIds: [page.id] });
   }
+  if (foreign.length) {
+    const looked = await stampsAsPictures(session, page, foreign);
+    if (!session.pages.includes(page)) return;
+    page.annots = [...looked, ...page.annots];
+    session.emit({ kind: 'annots', pageIds: [page.id] });
+  }
+}
+
+/** Ghost stamps still being given their look, so tests and saving can wait for them. */
+export const pendingLooks = new Set<Promise<unknown>>();
+
+/**
+ * Turns existing stamps into pictures that carry their exact original look. On screen they show a
+ * sharp copy; saving places the original look itself, so nothing is lost. If the look cannot be
+ * read, the stamp stays as it was.
+ */
+async function stampsAsPictures(session: Session, page: PageRef, stamps: Annot[]): Promise<Annot[]> {
+  const src = page.source ? session.sources.get(page.source) : null;
+  if (!src) return stamps;
+  const job = (async () => {
+    const looks = await annotationLooks({ id: src.id, blob: src.blob, password: src.password }, page.index, stamps.map(a => a.importedFrom!));
+    if (!looks.pdf) return stamps;
+    const opened = await openPdf(looks.pdf);
+    try {
+      const out: Annot[] = [];
+      for (const [i, a] of stamps.entries()) {
+        const at = looks.pages[i];
+        if (!at) { out.push(a); continue; }
+        const sheet = await opened.pdf.getPage(at.index + 1);
+        // About 4 pixels per point for small stamps, capped so a page-sized picture stays light.
+        const k = Math.max(1, Math.min(4, 2400 / Math.max(at.w, at.h)));
+        const vp = sheet.getViewport({ scale: k });
+        const canvas = h('canvas');
+        canvas.width = Math.max(1, Math.round(vp.width)); canvas.height = Math.max(1, Math.round(vp.height));
+        await sheet.render({ canvas, viewport: vp, background: 'rgba(0,0,0,0)' } as Parameters<typeof sheet.render>[0]).promise;
+        const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png'));
+        const width = canvas.width, height = canvas.height;
+        canvas.width = 0; canvas.height = 0;
+        if (!blob) { out.push(a); continue; }
+        out.push({
+          ...a, kind: 'image', text: undefined,
+          image: { blob, original: blob, width, height, theme: 'original', style: 'neutral', keepPhotos: true, look: { pdf: looks.pdf, page: at.index, of: blob } },
+        });
+      }
+      return out;
+    } finally {
+      await opened.close();
+    }
+  })().catch(err => { console.warn('Reading the look of a stamp', err); return stamps; });
+  pendingLooks.add(job);
+  try { return await job; } finally { pendingLooks.delete(job); }
 }
 
 /**

@@ -8,6 +8,7 @@ import { h, icon, reportError } from '../ui/dom';
 import { openColourPicker } from '../ui/colorpicker';
 import { allThemes, ensureRichCss, themeById, themeVars } from './mdthemes';
 import { preservedMarkdown } from './md-editor-schema';
+import { autocorrectExtension } from './autocorrect';
 
 interface Options {
   text: string; theme?: string; size: number; scale: number;
@@ -110,7 +111,7 @@ export function createMarkdownEditor(options: Options) {
   editor = new Editor({
     element: rich,
     extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false } }),
-      Highlight, TaskList, TaskItem.configure({ nested: true }), TableKit, ...preservedMarkdown,
+      Highlight, TaskList, TaskItem.configure({ nested: true }), TableKit, ...preservedMarkdown, autocorrectExtension(),
       Markdown.configure({ markedOptions: { gfm: true, breaks: true } })],
     content: original, contentType: 'markdown',
     editorProps: {

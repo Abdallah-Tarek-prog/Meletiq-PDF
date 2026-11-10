@@ -125,6 +125,8 @@ async function toSaveAnnot(a: Annot): Promise<SaveAnnot | null> {
   if (image) {
     out.imageBytes = await image.blob.arrayBuffer();
     out.imageType = image.blob.type === 'image/jpeg' ? 'jpg' : 'png';
+    // Unchanged pictures from other apps keep their original look; a converted or cropped one is a new picture.
+    if (image.look && image.look.of === image.blob) { out.lookPdf = await image.look.pdf.arrayBuffer(); out.lookPage = image.look.page; }
   }
   if (a.attachment?.blob) {
     out.attachmentBytes = await a.attachment.blob.arrayBuffer();
@@ -153,12 +155,24 @@ async function toSavePage(session: Session, p: PageRef): Promise<SavePage> {
   }
   const removed = [...p.removed];
   for (const a of p.annots) if (!a.ghost && a.importedFrom) removed.push(a.importedFrom, ...(a.importedReplies ?? []));
+  // Existing annotations flattened as they are: drawn into the page, and their replies removed.
+  const flatten: string[] = [];
+  for (const a of p.annots) if (a.ghost && a.flat && a.importedFrom) { flatten.push(a.importedFrom); removed.push(...(a.importedReplies ?? [])); }
   return {
     source: p.source, index: p.index, view: p.view, rotate: p.rotate,
     absoluteRotate: (((p.baseRotate + p.rotate) % 360) + 360) % 360,
-    crop: p.crop, annots, removed,
+    crop: p.crop, annots, removed, flatten,
     hiddenText: session.ocrWords.get(p.id),
   };
+}
+
+/**
+ * The look of existing annotations (such as pictures other apps placed as stamps), each as a small
+ * one-page PDF the size of its box. Null where an annotation has no look that can be copied safely.
+ */
+export async function annotationLooks(source: { id: string; blob: Blob; password?: string }, pageIndex: number, ids: string[]): Promise<NonNullable<BuildResult['looks']>> {
+  const r = await edit.run({ op: 'look', sources: [{ id: source.id, blob: source.blob, password: source.password }], pages: [], options: {}, look: { pageIndex, ids } });
+  return r.looks ?? { pdf: null, pages: ids.map(() => null) };
 }
 
 /**

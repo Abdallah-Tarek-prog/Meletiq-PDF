@@ -25,7 +25,10 @@ colour or close its open tabs; drag a document into a group to add it.
 Use the split button beside the tabs, or **View → Side by side**, for two document panes with
 independent tab bars. Right-click a tab and choose **Open beside** or **Move to other pane**, or
 drag it between halves. Click a pane to control its zoom, page, editing tools and side panels.
-The split button merges both tab bars again without closing documents or losing edits.
+Drag the bar between the panes to share the space. The layout button on the second tab bar (or View)
+shows them side by side, top and bottom, or the second as a floating window that moves by its tab
+bar and resizes from any edge. The split button merges both tab bars again without closing
+documents or losing edits.
 
 ## Run it
 
@@ -55,6 +58,7 @@ powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 | OCR | Tesseract, loaded only while it runs | `src/features/ocr.ts` |
 | Toolbars and menus | The Xodo-style rows, the More overflow, the Actions menu with search | `src/ui/chrome.ts`, `src/app.ts` |
 | Keyboard shortcuts | Xodo's keys, matched by key position, and the editor | `src/ui/shortcuts.ts` |
+| Auto-correct | Fixes typing slips in text boxes, comments and notes; Settings turns it off | `src/study/autocorrect.ts` |
 | Window frame | No Windows caption, resize at every edge, header buttons | `host/FramelessWindow.cs` |
 | Themes | Thirteen interface themes, with matching live previews and custom themes | `public/themes.css`, `src/ui/themes.ts` |
 | Study tools | Dictionary, read from picture, equations, Markdown notes, fonts, colours, quick setups | `src/study/` |
@@ -129,6 +133,7 @@ npm test
 | `node tests/browser-run.mjs --commands` | Every toolbar and menu command through its real dialog |
 | `node tests/browser-run.mjs --study` | Study tools: equations, Markdown, dictionary, read from picture, fonts, colours, sets |
 | `node tests/browser-run.mjs --update` | The 2026-11-06 additions: pen shortcut, colours, Read picture, voice notes, bookmarks, new documents, page editor, zoom, pen settings, Settings, forms, library, guide |
+| `node tests/browser-run.mjs --fixture new-features-tests.js` | The 2026-11-10 additions with real mouse and keys: curved, double and control arrows, "…" in small text boxes, word lookup only when asked, page reordering, Pan and text selection, flattening some objects, pictures from other apps, auto-correct, resizable and floating panes, keyboard navigation. `node tests/make-stamp-fixture.mjs` makes its test file |
 | `node tests/browser-run.mjs --fixture forms-review-tests.js` | Form state, radio answers across pages, blank dropdowns and saved list selections. Other review fixtures: `navigation-review-tests.js`, `input-review-tests.js`, `session-review-tests.js` |
 | `node tests/browser-run.mjs --update-visual` | Screenshots of the new screens, into `tests/output/shots` |
 | `node tests/browser-run.mjs --fixture ui-enhance-visual.js` | Theme and menu screenshots, plus menu/settings bounds at 640, 1024 and 1920 pixels |

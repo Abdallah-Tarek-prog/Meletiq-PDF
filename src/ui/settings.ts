@@ -6,6 +6,7 @@ import { CLOSED_DAYS, clearClosed } from '../features/library';
 import { updateControls } from '../features/updates';
 import { allThemes } from '../study/mdthemes';
 import { allSets, customSets, saveCustomSets } from '../study/prefsets';
+import { clearIgnoredWords, ignoredWords } from '../study/autocorrect';
 import { OCR_LANGUAGES } from '../study/ui';
 import type { App } from '../app';
 import { colourButton } from './colorpicker';
@@ -15,13 +16,14 @@ import {
   allUiThemes, applyUiTheme, contrast, currentUiTheme, deleteCustomUiTheme, deriveVars, saveCustomUiTheme, UI_THEMES, type CustomBase, type UiTheme,
 } from './themes';
 
-export type SettingsSection = 'appearance' | 'pen' | 'pages' | 'study' | 'setups' | 'general';
+export type SettingsSection = 'appearance' | 'pen' | 'pages' | 'study' | 'typing' | 'setups' | 'general';
 
 const SECTIONS: { id: SettingsSection; icon: string; name: string }[] = [
   { id: 'appearance', icon: 'palette', name: 'Appearance' },
   { id: 'pen', icon: 'tablet', name: 'Pen and tablet' },
   { id: 'pages', icon: 'grid', name: 'Pages and moving around' },
   { id: 'study', icon: 'book', name: 'Study tools' },
+  { id: 'typing', icon: 'text', name: 'Typing and auto-correct' },
   { id: 'setups', icon: 'sparkle', name: 'Quick setups' },
   { id: 'general', icon: 'settings', name: 'General and help' },
 ];
@@ -75,7 +77,7 @@ export async function openSettings(app: App, start: SettingsSection = 'appearanc
     for (const s of SECTIONS) nav.append(h('button', { class: `st-nav-item${s.id === section ? ' on' : ''}`, onclick: () => { section = s.id; draw(); } }, icon(s.icon, 17), h('span', null, s.name)));
     clear(main);
     const body = section === 'appearance' ? appearance(app, draw) : section === 'pen' ? penAndTablet(app, draw) : section === 'pages' ? pages(app)
-      : section === 'study' ? study(app) : section === 'setups' ? setups(app, draw) : general(app);
+      : section === 'study' ? study(app) : section === 'typing' ? typing(draw) : section === 'setups' ? setups(app, draw) : general(app);
     main.append(h('h2', { class: 'st-h' }, SECTIONS.find(s => s.id === section)!.name), body);
     main.scrollTop = 0;
   };
@@ -246,6 +248,7 @@ function pages(app: App): HTMLElement {
       h('h3', { class: 'st-sub' }, 'Ways to move around'),
       h('ul', null,
         h('li', null, 'Click the mouse wheel, then move the pointer to scroll. Click the wheel again to stop. Hold Space and drag to pan.'),
+        h('li', null, 'Keyboard: arrows scroll, Left and Right turn the page when it fits the window, Space scrolls a screen (Shift+Space goes back), Ctrl+G goes to a page number, and Alt+Left returns to where you were before a jump.'),
         h('li', null, 'Pinch on the touchpad, or hold Ctrl and turn the wheel, to zoom right where the pointer is.'),
         h('li', null, 'On a touch screen, one finger moves the page and two fingers pinch to zoom.'),
         h('li', null, 'Two fingers on the touchpad scroll up, down and sideways.'))));
@@ -256,7 +259,7 @@ function pages(app: App): HTMLElement {
 function study(app: App): HTMLElement {
   const s = getSettings();
   return h('div', { class: 'st-section' },
-    setting('Word lookup', 'Double-click a word, or select a few, to see its meaning, pronunciation and Arabic. Also on the Edit toolbar.',
+    setting('Word lookup', 'When on, double-click a word to see its meaning, pronunciation and Arabic. Selecting text never opens it by itself: use the book button over a selection, or press D. Also on the Edit toolbar.',
       toggle(app.study.lookupOn, v => app.study.toggleLookup(v), 'Word lookup')),
     setting('Online dictionaries', 'When online, read the Cambridge, Oxford and Longman pages for the word, with their recordings.',
       toggle(s.onlineDict, v => saveSettings({ onlineDict: v }), 'Online dictionaries')),
@@ -265,6 +268,21 @@ function study(app: App): HTMLElement {
     setting('Look of new Markdown notes', '', h('div', { class: 'row-gap' },
       choice(s.mdTheme, allThemes().map(t => [t.id, t.name] as [string, string]), v => saveSettings({ mdTheme: v }), 'Note look'),
       h('button', { class: 'btn small', onclick: safe(() => app.study.themesDialog(getSettings().mdTheme), 'Themes') }, 'Edit note themes…'))));
+}
+
+// ---- Typing ----
+
+function typing(redraw: () => void): HTMLElement {
+  const s = getSettings();
+  const words = ignoredWords();
+  return h('div', { class: 'st-section' },
+    h('p', { class: 'st-lead' }, 'While you type in text boxes, callouts, comments and Markdown notes. Only English words are changed; Arabic and other languages are left as typed. Press Backspace straight after a correction to put back what you typed.'),
+    setting('Correct spelling as I type', 'Fixes common slips when you finish a word: "teh" becomes "the", "dont" becomes "don’t", a lone "i" becomes "I", and "THe" becomes "The".',
+      toggle(s.autocorrect, v => { saveSettings({ autocorrect: v }); redraw(); }, 'Correct spelling as I type')),
+    setting('Capital letter at the start of each sentence', 'After a full stop, question mark or exclamation mark, and at the start of a box or line. Short forms such as "e.g." do not count.',
+      (() => { const t = toggle(s.autoCapitalize, v => saveSettings({ autoCapitalize: v }), 'Capital letter at the start of each sentence'); t.disabled = !s.autocorrect; return t; })()),
+    setting('Words never corrected', words.length ? `Put back with Backspace, so they are left alone from now on: ${words.slice(0, 40).join(', ')}${words.length > 40 ? '…' : ''}` : 'None yet. A word you put back with Backspace after a correction is added here.',
+      h('button', { class: 'btn small', disabled: !words.length, onclick: () => { clearIgnoredWords(); toast('Those words will be corrected again.', 'ok'); redraw(); } }, 'Clear the list')));
 }
 
 // ---- Quick setups ----

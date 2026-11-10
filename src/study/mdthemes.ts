@@ -165,7 +165,7 @@ export const RICH_CSS = `
 .md-box .md-math-block svg{max-width:100%}
 .md-box .md-math-error{color:#e03131;font-family:var(--md-mono);font-size:.85em}
 .md-box .tk-k{color:var(--md-accent);font-weight:600}.md-box .tk-s{color:#2f9e44}.md-box .tk-n{color:#d9820f}.md-box .tk-c{opacity:.62;font-style:italic}
-.annot-text{box-sizing:border-box;width:100%;height:100%;padding:4px;line-height:1.2;white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}
+.annot-text{box-sizing:border-box;width:100%;height:100%;padding:4px;line-height:1.2;white-space:pre-wrap;overflow-wrap:anywhere;overflow:hidden}.annot-text.clamped{display:-webkit-box;-webkit-box-orient:vertical}
 .math-box{width:100%;height:100%;display:block}.math-box svg{display:block;width:100%;height:100%}
 `;
 

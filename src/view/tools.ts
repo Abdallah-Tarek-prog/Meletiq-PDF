@@ -1,9 +1,11 @@
 // What happens when the user clicks and drags on a page, for every tool.
 
-import { annotBounds, measureLabel, noteRect, quadsBounds, remapAnnot, segsToSvg, simplify, smoothPath } from '../core/geometry';
+import { annotBounds, bendThrough, defaultBend, measureLabel, noteRect, quadsBounds, remapAnnot, segsToSvg, simplify, smoothPath } from '../core/geometry';
+import { annotNode } from './overlay';
 import { FONT_CSS, placeBox, pointsBounds, toPdf, toScreen, uid, viewportFor, type Annot, type FontFamily, type Kind, type PageRef } from '../core/model';
 import { fitMarkdown } from '../study/box';
 import { createMarkdownEditor } from '../study/md-editor';
+import { attachAutocorrect } from '../study/autocorrect';
 import { fontCss } from '../study/fonts';
 import { h, reportError, s, safe } from '../ui/dom';
 import { getSettings } from '../core/settings';
@@ -13,18 +15,23 @@ export type Tool =
   | 'hand' | 'highlight' | 'underline' | 'strikeout' | 'squiggly'
   | 'pen' | 'marker' | 'eraser' | 'text' | 'callout' | 'note' | 'stamp' | 'signature'
   | 'rect' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'polyline' | 'cloud'
+  | 'curve' | 'curve-arrow' | 'double-arrow' | 'control-arrow'
   | 'distance' | 'perimeter' | 'area' | 'link' | 'whiteout' | 'redact' | 'edit-text' | 'snip' | 'crop' | 'crop-image' | 'cert-box' | 'attach'
   | 'markdown' | 'read-picture' | 'multiselect' | 'lasso'
   | 'field-text' | 'field-check' | 'field-radio' | 'field-dropdown' | 'field-list' | 'field-signature';
 
-export interface ToolStyle { color: string; width: number; opacity: number; fill: string | null; fontSize: number; font?: FontFamily; fontName?: string; bold?: boolean; italic?: boolean }
+export interface ToolStyle { color: string; width: number; opacity: number; fill: string | null; fontSize: number; font?: FontFamily; fontName?: string; bold?: boolean; italic?: boolean; dash?: Annot['dash'] }
 
 const MARKUP = new Set<Tool>(['highlight', 'underline', 'strikeout', 'squiggly']);
 const DRAG_BOX = new Set<Tool>(['rect', 'ellipse', 'whiteout', 'redact', 'link', 'snip', 'read-picture', 'crop', 'crop-image', 'cert-box', 'field-text', 'field-check', 'field-radio', 'field-dropdown', 'field-list', 'field-signature']);
-const DRAG_LINE = new Set<Tool>(['line', 'arrow', 'distance']);
-const MULTI_CLICK = new Set<Tool>(['polygon', 'polyline', 'cloud', 'perimeter', 'area']);
+const DRAG_LINE = new Set<Tool>(['line', 'arrow', 'distance', 'curve', 'curve-arrow', 'double-arrow']);
+const MULTI_CLICK = new Set<Tool>(['polygon', 'polyline', 'cloud', 'perimeter', 'area', 'control-arrow']);
+/** Line tools that start out curved; the bend can be changed afterwards by its middle handle. */
+const CURVED = new Set<Tool>(['curve', 'curve-arrow']);
 /** These stay active after use, because people usually do several in a row. */
 const STICKY = new Set<Tool>(['pen', 'marker', 'eraser', 'highlight', 'underline', 'strikeout', 'squiggly', 'redact', 'whiteout', 'edit-text']);
+/** Kinds whose outline can be dashed or dotted. */
+export const DASHABLE = new Set<Kind>(['line', 'arrow', 'polyline', 'polygon', 'rect', 'ellipse']);
 /** Pan is where every other tool returns to, as in Xodo. */
 export const REST_TOOL: Tool = 'hand';
 /** Pan keeps a chosen object chosen while also allowing page text selection. */
@@ -44,6 +51,10 @@ export const DEFAULT_STYLES: Partial<Record<Tool, Partial<ToolStyle>>> = {
   ellipse: { color: '#d92d20', width: 1.5 },
   line: { color: '#d92d20', width: 1.5 },
   arrow: { color: '#d92d20', width: 1.5 },
+  curve: { color: '#d92d20', width: 1.5 },
+  'curve-arrow': { color: '#d92d20', width: 1.5 },
+  'double-arrow': { color: '#d92d20', width: 1.5 },
+  'control-arrow': { color: '#d92d20', width: 1.5 },
   polygon: { color: '#d92d20', width: 1.5 },
   polyline: { color: '#d92d20', width: 1.5 },
   cloud: { color: '#d92d20', width: 1.25 },
@@ -90,7 +101,7 @@ export class Tools {
   })();
   private gesture: { move(e: PointerEvent): void; up(e: PointerEvent): void; cancel(): void } | null = null;
   private pointerId: number | null = null;
-  private clickPts: { v: PageView; pts: number[]; node: SVGElement } | null = null;
+  private clickPts: { v: PageView; pts: number[]; node: SVGElement; shown?: SVGElement } | null = null;
   private editing: { commit(): void } | null = null;
   /** Edits still being finished, such as a note waiting for its equations. Saving waits for them. */
   private pending = new Set<Promise<unknown>>();
@@ -101,23 +112,33 @@ export class Tools {
       if (performance.now() < this.noMenuUntil) { e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
     root.addEventListener('pointerdown', e => {
+      // The same pointer cannot be pressed twice, so a gesture still open for it lost its release
+      // (let go outside the window, or swallowed by a dialog). Drop it rather than ignore every
+      // press from now on, which made Pan feel stuck and stopped text selection.
+      if (this.gesture && e.pointerId === this.pointerId) this.cancel();
       if (this.gesture) return;
       safe((ev: PointerEvent) => this.down(ev), 'Drawing')(e);
       this.pointerId = this.gesture ? e.pointerId : null;
     });
     root.addEventListener('dblclick', e => safe((ev: MouseEvent) => this.dbl(ev), 'Editing')(e));
-    window.addEventListener('pointermove', e => {
-      if (e.pointerId !== this.pointerId) return;
-      try { this.gesture?.move(e); } catch (err) { console.error(err); }
-    });
-    window.addEventListener('pointerup', e => {
-      if (e.button === 1) return;
-      if (this.gesture && e.pointerId !== this.pointerId) return;
+    const release = (e: PointerEvent) => {
       const g = this.gesture;
       this.gesture = null;
       this.pointerId = null;
       if (g) safe(() => g.up(e), 'Drawing')();
       else if (MARKUP.has(this.tool)) safe(() => this.finishMarkup(), 'Marking text')();
+    };
+    window.addEventListener('pointermove', e => {
+      if (e.pointerId !== this.pointerId) return;
+      // A mouse moving with no button down means the release happened where the page could not
+      // hear it. Finish the gesture there, instead of panning or drawing with no button held.
+      if (e.pointerType === 'mouse' && (e.buttons & 1) === 0 && this.gesture) { release(e); return; }
+      try { this.gesture?.move(e); } catch (err) { console.error(err); }
+    });
+    window.addEventListener('pointerup', e => {
+      if (e.button === 1) return;
+      if (this.gesture && e.pointerId !== this.pointerId) return;
+      release(e);
     });
     window.addEventListener('pointercancel', e => { if (e.pointerId === this.pointerId) this.cancel(); });
     window.addEventListener('blur', () => { this.cancel(); this.holdPan(false); });
@@ -198,7 +219,7 @@ export class Tools {
     this.gesture?.cancel();
     this.gesture = null;
     this.pointerId = null;
-    if (this.clickPts) { this.clickPts.node.remove(); this.clickPts = null; }
+    if (this.clickPts) { this.clickPts.node.remove(); this.clickPts.shown?.remove(); this.clickPts = null; }
   }
 
   commitEdit() { this.editing?.commit(); }
@@ -241,6 +262,7 @@ export class Tools {
     return {
       id: uid(), kind, rect: [0, 0, 0, 0], color: st.color, opacity: st.opacity, width: st.width, fill: st.fill,
       fontSize: st.fontSize, font: st.font, fontName: st.fontName, bold: st.bold, italic: st.italic,
+      ...(st.dash && DASHABLE.has(kind) ? { dash: st.dash } : {}),
       author: this.hooks.author?.() ?? 'Meletiq PDF', created: Date.now(),
     };
   }
@@ -359,21 +381,66 @@ export class Tools {
     if (v && (e.ctrlKey || e.metaKey || e.shiftKey)) { this.startMarquee(e, v, e.ctrlKey || e.metaKey); return; }
     if (this.viewer.selection) { this.viewer.select(null); this.hooks.onSelection?.(); }
     if (target.closest('.textLayer span, .read-layer span')) return;
+    // A press in the gap between words or just beside a line still selects text, as in Xodo,
+    // instead of moving the page. Only clearly blank space pans.
+    if (v && e.pointerType !== 'touch' && !e.shiftKey && this.startNearText(e, v)) return;
     // A press on blank space or between pages ends any text selection, and its quick bar with it.
     window.getSelection()?.removeAllRanges();
     this.startPan(e);
   }
 
+  /**
+   * Starts a text selection from the character nearest the pointer, when it is pressed in the gap
+   * between words or within a short reach of a line, and extends it as the pointer moves.
+   */
+  private startNearText(e: PointerEvent, v: PageView): boolean {
+    const spans = textSpans(v.textHost);
+    if (!spans.length) return false;
+    const near = nearestSpan(spans, v.el.getBoundingClientRect(), e.clientX, e.clientY, false);
+    if (!near) return false;
+    const start = caretIn(near, e.clientX, e.clientY);
+    const sel = window.getSelection();
+    if (!start || !sel) return false;
+    e.preventDefault();
+    sel.setBaseAndExtent(start.node, start.offset, start.node, start.offset);
+    v.textHost.classList.add('selecting');
+    this.gesture = {
+      move: m => {
+        // Over a word, the browser says exactly where. Elsewhere, the nearest word on this page.
+        const hit = document.caretRangeFromPoint?.(m.clientX, m.clientY);
+        let to: { node: Node; offset: number } | null = null;
+        if (hit && hit.startContainer.nodeType === Node.TEXT_NODE && hit.startContainer.parentElement?.closest('.textLayer')) to = { node: hit.startContainer, offset: hit.startOffset };
+        else {
+          const span = nearestSpan(spans, v.el.getBoundingClientRect(), m.clientX, m.clientY, true);
+          if (span) to = caretIn(span, m.clientX, m.clientY);
+        }
+        if (to) { try { sel.extend(to.node, to.offset); } catch { /* The page scrolled away. */ } }
+      },
+      up: () => { v.textHost.classList.remove('selecting'); if (sel.isCollapsed) sel.removeAllRanges(); },
+      cancel: () => v.textHost.classList.remove('selecting'),
+    };
+    return true;
+  }
+
   private startPan(e: PointerEvent) {
     const sc = this.viewer.scroller;
-    const sx = e.clientX, sy = e.clientY, l = sc.scrollLeft, t = sc.scrollTop;
+    const sx = e.clientX, sy = e.clientY;
+    let lx = sx, ly = sy;
+    let wantL = sc.scrollLeft, wantT = sc.scrollTop, gotL = wantL, gotT = wantT;
     let moved = false;
     sc.classList.add('panning');
     e.preventDefault();
     this.gesture = {
       move: m => {
         moved ||= Math.hypot(m.clientX - sx, m.clientY - sy) > 3;
-        sc.scrollLeft = l - (m.clientX - sx); sc.scrollTop = t - (m.clientY - sy);
+        // Something else moved the view meanwhile (a page found its real size): carry on from there
+        // rather than jumping back.
+        if (Math.abs(sc.scrollLeft - gotL) > 2) wantL = sc.scrollLeft;
+        if (Math.abs(sc.scrollTop - gotT) > 2) wantT = sc.scrollTop;
+        wantL -= m.clientX - lx; wantT -= m.clientY - ly;
+        lx = m.clientX; ly = m.clientY;
+        sc.scrollLeft = wantL; sc.scrollTop = wantT;
+        gotL = sc.scrollLeft; gotT = sc.scrollTop;
       },
       up: () => {
         sc.classList.remove('panning');
@@ -394,8 +461,10 @@ export class Tools {
     const handle = target.closest('.sel-handle') as SVGElement | null;
     if (handle) {
       e.preventDefault();
-      const end = handle.getAttribute('data-end');
+      const end = handle.getAttribute('data-end'), point = handle.getAttribute('data-pt');
       if (end !== null) this.startEndDrag(e, v, +end);
+      else if (handle.hasAttribute('data-bend')) this.startBendDrag(e, v);
+      else if (point !== null) this.startPointDrag(e, v, +point);
       else this.startResize(e, v, handle);
       return;
     }
@@ -491,6 +560,7 @@ export class Tools {
           return hit;
         };
         const found = pts.length < 6 ? [] : v.page.annots.filter(a => {
+          if (a.flat) return false;
           const b = annotBounds(a);
           const c = toScreen(v.vp, (b[0] + b[2]) / 2, (b[1] + b[3]) / 2);
           return inside(c[0], c[1]);
@@ -521,6 +591,7 @@ export class Tools {
         node.remove();
         const x0 = Math.min(sx, end[0]), x1 = Math.max(sx, end[0]), y0 = Math.min(sy, end[1]), y1 = Math.max(sy, end[1]);
         const inside = v.page.annots.filter(a => {
+          if (a.flat) return false;
           const b = annotBounds(a);
           const p0 = toScreen(v.vp, b[0], b[1]), p1 = toScreen(v.vp, b[2], b[3]);
           return Math.min(p0[0], p1[0]) < x1 && Math.max(p0[0], p1[0]) > x0 && Math.min(p0[1], p1[1]) < y1 && Math.max(p0[1], p1[1]) > y0;
@@ -627,6 +698,15 @@ export class Tools {
         }
         const pts = end === 0 ? [p[0], p[1], fixed[0], fixed[1]] : [fixed[0], fixed[1], p[0], p[1]];
         live = { ...this.adopt(a), pts, rect: pointsBounds(pts) };
+        // A curve keeps its shape: the bend turns and stretches with the end being moved.
+        if (a.bend) {
+          const moving = [a.pts![end * 2], a.pts![end * 2 + 1]];
+          const ox = moving[0] - fixed[0], oy = moving[1] - fixed[1], nx = p[0] - fixed[0], ny = p[1] - fixed[1];
+          const d = ox * ox + oy * oy || 1;
+          const cr = (ox * nx + oy * ny) / d, sr = (ox * ny - oy * nx) / d;
+          const bx = a.bend[0] - fixed[0], by = a.bend[1] - fixed[1];
+          live.bend = [fixed[0] + bx * cr - by * sr, fixed[1] + bx * sr + by * cr];
+        }
         // A distance shows its new length, unless its comment was written by hand.
         if (a.kind === 'measure' && (a.contents ?? '') === measureLabel(a)) live.contents = measureLabel(live);
         this.viewer.replaceAnnotNode(v, live);
@@ -637,6 +717,67 @@ export class Tools {
       },
       cancel: () => this.viewer.drawAnnots(v),
     };
+  }
+
+  /** Drags the middle of a line or arrow to bend it. Shift snaps it back to straight. */
+  private startBendDrag(e: PointerEvent, v: PageView) {
+    const sel = this.viewer.selectedAnnot();
+    if (!sel?.annot.pts || sel.annot.pts.length !== 4) return;
+    const a = sel.annot;
+    let live = a;
+    this.gesture = {
+      move: m => {
+        const [x, y] = this.pdfAt(v, m);
+        const p = a.pts!;
+        const mid = [(p[0] + p[2]) / 2, (p[1] + p[3]) / 2];
+        // Close to the straight line, or with Shift, it snaps straight.
+        const straight = m.shiftKey || Math.hypot(x - mid[0], y - mid[1]) * this.viewer.scale < 5;
+        const next: Annot = { ...this.adopt(a) };
+        if (straight) delete next.bend; else next.bend = bendThrough(a, x, y);
+        next.rect = pointsBounds([...p, ...(next.bend ?? [])]);
+        live = next;
+        this.viewer.replaceAnnotNode(v, live);
+      },
+      up: () => {
+        if (live === a) return;
+        this.viewer.session!.replaceAnnot(v.page, a, live, live.bend ? 'Bend line' : 'Straighten line');
+      },
+      cancel: () => this.viewer.drawAnnots(v),
+    };
+  }
+
+  /** Drags one point of a polyline or control arrow. Shift keeps the piece at 45° steps. */
+  private startPointDrag(e: PointerEvent, v: PageView, index: number) {
+    const sel = this.viewer.selectedAnnot();
+    if (!sel?.annot.pts || index * 2 + 1 >= sel.annot.pts.length) return;
+    const a = sel.annot;
+    let live = a;
+    this.gesture = {
+      move: m => {
+        let p = this.pdfAt(v, m);
+        const pts = [...a.pts!];
+        const prev = index > 0 ? [pts[index * 2 - 2], pts[index * 2 - 1]] : index * 2 + 3 < pts.length ? [pts[index * 2 + 2], pts[index * 2 + 3]] : null;
+        if (m.shiftKey && prev) {
+          const ang = Math.round(Math.atan2(p[1] - prev[1], p[0] - prev[0]) / (Math.PI / 4)) * (Math.PI / 4);
+          const len = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+          p = [prev[0] + len * Math.cos(ang), prev[1] + len * Math.sin(ang)];
+        }
+        pts[index * 2] = p[0]; pts[index * 2 + 1] = p[1];
+        live = { ...this.adopt(a), pts, rect: pointsBounds(pts) };
+        this.viewer.replaceAnnotNode(v, live);
+      },
+      up: () => { if (live !== a) this.viewer.session!.replaceAnnot(v.page, a, live, 'Move point'); },
+      cancel: () => this.viewer.drawAnnots(v),
+    };
+  }
+
+  /** Makes a curved line straight again, from a double-click on its bend handle. */
+  straighten(v: PageView) {
+    const sel = this.viewer.selectedAnnot();
+    if (!sel?.annot.bend) return;
+    const { bend: _b, ...rest } = this.adopt(sel.annot);
+    const next = { ...rest, rect: pointsBounds(rest.pts ?? []) } as Annot;
+    this.viewer.session!.replaceAnnot(v.page, sel.annot, next, 'Straighten line');
   }
 
   private scaleInto(a: Annot, from: number[], to: number[]): Annot {
@@ -765,7 +906,7 @@ export class Tools {
       const [x, y] = this.pdfAt(v, m);
       const r = 6 / this.viewer.scale;
       for (const a of [...v.page.annots]) {
-        if (a.kind !== 'ink' || !a.paths) continue;
+        if (a.kind !== 'ink' || !a.paths || a.flat) continue;
         for (const path of a.paths) {
           // Measure to each straight piece, because a long straight stroke keeps only its two ends.
           for (let i = 0; i + 1 < path.length; i += 2) {
@@ -856,11 +997,31 @@ export class Tools {
     this.afterCreate(v, a);
   }
 
+  /** What a line tool makes: the kind, and whether it is curved or has two heads. */
+  private lineKind(t: Tool): Pick<Annot, 'kind'> & Partial<Pick<Annot, 'heads' | 'smooth'>> {
+    switch (t) {
+      case 'distance': return { kind: 'measure' };
+      case 'curve': return { kind: 'line' };
+      case 'curve-arrow': return { kind: 'arrow' };
+      case 'double-arrow': return { kind: 'arrow', heads: 'both' };
+      case 'control-arrow': return { kind: 'polyline', smooth: true, heads: 'end' };
+      default: return { kind: t as Kind };
+    }
+  }
+
   private startLine(e: PointerEvent, v: PageView) {
     e.preventDefault();
-    const st = this.style();
+    const t = this.tool;
+    const st = this.style(t);
     const start = this.pdfAt(v, e);
-    const node = s('path', { fill: 'none', stroke: st.color, 'stroke-width': st.width });
+    // The preview is the real thing, arrowheads, dashes and curve included.
+    const preview = (end: [number, number]): Annot => {
+      const a: Annot = { ...this.base('line', t), ...this.lineKind(t), pts: [start[0], start[1], end[0], end[1]] };
+      if (CURVED.has(t)) a.bend = defaultBend(start[0], start[1], end[0], end[1]);
+      a.rect = pointsBounds(a.pts!);
+      return a;
+    };
+    let node: SVGElement = s('g');
     v.annotsG.append(node);
     let end = start;
     this.gesture = {
@@ -872,17 +1033,19 @@ export class Tools {
           const len = Math.hypot(end[0] - start[0], end[1] - start[1]);
           end = [start[0] + len * Math.cos(ang), start[1] + len * Math.sin(ang)];
         }
-        node.setAttribute('d', `M${start[0]} ${start[1]}L${end[0]} ${end[1]}`);
+        const next = t === 'distance'
+          ? s('path', { fill: 'none', stroke: st.color, 'stroke-width': st.width, d: `M${start[0]} ${start[1]}L${end[0]} ${end[1]}` })
+          : annotNode(preview(end));
+        node.replaceWith(next);
+        node = next;
       },
       up: () => {
         node.remove();
         if (Math.hypot(end[0] - start[0], end[1] - start[1]) * this.viewer.scale < 4) return;
-        const t = this.tool;
-        const a = this.base(t === 'distance' ? 'measure' : (t as Kind), t);
-        a.pts = [start[0], start[1], end[0], end[1]];
-        a.rect = pointsBounds(a.pts);
+        const a = t === 'distance' ? { ...this.base('measure', t), pts: [start[0], start[1], end[0], end[1]] } as Annot : preview(end);
+        a.rect = pointsBounds(a.pts!);
         if (t === 'distance') this.applyMeasure(a, 'distance');
-        this.add(v, a, t === 'distance' ? 'Measure' : 'Add line');
+        this.add(v, a, t === 'distance' ? 'Measure' : CURVED.has(t) ? 'Add curve' : 'Add line');
         this.afterCreate(v, a);
       },
       cancel: () => node.remove(),
@@ -901,15 +1064,26 @@ export class Tools {
     e.preventDefault();
     const p = this.pdfAt(v, e);
     const st = this.style();
+    const t = this.tool;
     if (!this.clickPts || this.clickPts.v !== v) {
       this.cancel();
       const node = s('path', { fill: 'none', stroke: st.color, 'stroke-width': st.width });
       v.annotsG.append(node);
-      this.clickPts = { v, pts: [p[0], p[1]], node };
+      const record: NonNullable<Tools['clickPts']> = { v, pts: [p[0], p[1]], node };
+      this.clickPts = record;
       const onMove = (m: PointerEvent) => {
-        if (!this.clickPts) { window.removeEventListener('pointermove', onMove); return; }
+        if (this.clickPts !== record) { record.shown?.remove(); window.removeEventListener('pointermove', onMove); return; }
         const q = this.pdfAt(v, m);
-        const all = this.clickPts.pts;
+        const all = record.pts;
+        if (t === 'control-arrow') {
+          // The control arrow shows its smooth curve and head through every point so far.
+          const pts = [...all, q[0], q[1]];
+          const a: Annot = { ...this.base('polyline', t), ...this.lineKind(t), pts, rect: pointsBounds(pts) };
+          const next = annotNode(a);
+          if (record.shown) record.shown.replaceWith(next); else node.after(next);
+          record.shown = next;
+          return;
+        }
         let d = '';
         for (let i = 0; i + 1 < all.length; i += 2) d += `${i ? 'L' : 'M'}${all[i]} ${all[i + 1]}`;
         node.setAttribute('d', `${d}L${q[0]} ${q[1]}`);
@@ -928,11 +1102,16 @@ export class Tools {
     if (!c) return;
     this.clickPts = null;
     c.node.remove();
-    const min = this.tool === 'polyline' || this.tool === 'perimeter' ? 4 : 6;
+    c.shown?.remove();
+    const min = this.tool === 'polyline' || this.tool === 'perimeter' || this.tool === 'control-arrow' ? 4 : 6;
+    // A double-click adds the same point twice; that repeat is not a real point.
+    const pts = [...c.pts];
+    while (pts.length >= 4 && Math.hypot(pts[pts.length - 2] - pts[pts.length - 4], pts[pts.length - 1] - pts[pts.length - 3]) * this.viewer.scale < 3) pts.splice(-2, 2);
+    c.pts = pts;
     if (c.pts.length < min) return;
     const t = this.tool;
     const isMeasure = t === 'perimeter' || t === 'area';
-    const a = this.base(isMeasure ? 'measure' : (t as Kind), t);
+    const a: Annot = { ...this.base(isMeasure ? 'measure' : (t as Kind), t), ...(isMeasure ? {} : this.lineKind(t)) };
     a.pts = c.pts;
     a.rect = pointsBounds(a.pts);
     if (isMeasure) this.applyMeasure(a, t);
@@ -944,6 +1123,7 @@ export class Tools {
     if (MULTI_CLICK.has(this.tool)) { this.endClickShape(); return; }
     if (!isReadingTool(this.tool)) return;
     const v = this.viewAt(e);
+    if (v && (e.target as Element).closest('[data-bend]')) { this.straighten(v); return; }
     const node = (e.target as Element).closest('[data-id]');
     if (!v || !node) return;
     const a = v.page.annots.find(x => x.id === node.getAttribute('data-id'));
@@ -1079,6 +1259,7 @@ export class Tools {
       ta.style.height = `${Math.min(room, ta.scrollHeight + 2)}px`;
     };
     ta.addEventListener('input', () => { grow(); editingSession.markDirty(); });
+    attachAutocorrect(ta);
     v.el.append(ta);
     grow();
     ta.focus();
@@ -1159,6 +1340,7 @@ export class Tools {
     });
     v.el.append(ta);
     ta.addEventListener('input', () => editingSession.markDirty());
+    attachAutocorrect(ta);
     ta.focus();
     let done = false;
     const commit = () => {
@@ -1231,7 +1413,17 @@ export class Tools {
       ta.remove();
       this.editing = null;
       if (!keep || text === original) return;
-      editingSession.addAnnots(page, [cover, { ...textA, text, contents: text }], 'Edit page text');
+      // Longer new text gets a wider box, so it stays on one line instead of being cut.
+      let rect = textA.rect;
+      if (!textA.angle) {
+        const ctx = document.createElement('canvas').getContext('2d');
+        if (ctx) {
+          ctx.font = `${textA.fontSize}px ${FONT_CSS[textA.font ?? 'helvetica']}`;
+          const need = ctx.measureText(text).width + 10;
+          if (need > rect[2] - rect[0]) rect = [rect[0], rect[1], rect[0] + need, rect[3]];
+        }
+      }
+      editingSession.addAnnots(page, [cover, { ...textA, rect, text, contents: text }], 'Edit page text');
     };
     this.editing = { commit: () => commit(true) };
     ta.addEventListener('keydown', ev => {
@@ -1243,6 +1435,55 @@ export class Tools {
   }
 
   viewportOf(p: PageRef) { return viewportFor(p, this.viewer.scale); }
+}
+
+interface SpanBox { span: HTMLElement; l: number; t: number; r: number; b: number }
+
+/** The page's words, with their boxes measured once relative to the page, so dragging stays light. */
+function textSpans(host: HTMLElement): SpanBox[] {
+  const page = host.closest('.page')?.getBoundingClientRect();
+  if (!page) return [];
+  const out: SpanBox[] = [];
+  for (const span of host.querySelectorAll<HTMLElement>('span')) {
+    if (span.children.length || !span.textContent?.trim()) continue;
+    const r = span.getBoundingClientRect();
+    if (r.width < 0.5 || r.height < 0.5) continue;
+    out.push({ span, l: r.left - page.left, t: r.top - page.top, r: r.right - page.left, b: r.bottom - page.top });
+  }
+  return out;
+}
+
+/**
+ * The word nearest a point. Strict: only on the same line and within about two letters' height of
+ * it, which is what a press must be to start selecting. Loose: anywhere on the page, for dragging.
+ */
+function nearestSpan(spans: SpanBox[], page: DOMRect, cx: number, cy: number, loose: boolean): HTMLElement | null {
+  const x = cx - page.left, y = cy - page.top;
+  let best: HTMLElement | null = null, bestD = Infinity;
+  for (const s of spans) {
+    const height = s.b - s.t;
+    const dy = Math.max(s.t - y, 0, y - s.b);
+    const dx = Math.max(s.l - x, 0, x - s.r);
+    if (!loose && (dy > height * 0.3 || dx > Math.max(18, height * 2))) continue;
+    const d = dx + dy * 3;
+    if (d < bestD) { bestD = d; best = s.span; }
+  }
+  return best;
+}
+
+/** The text position inside a word closest to a point. */
+function caretIn(span: HTMLElement, cx: number, cy: number): { node: Node; offset: number } | null {
+  const text = [...span.childNodes].find(n => n.nodeType === Node.TEXT_NODE);
+  if (!text) return null;
+  const len = text.textContent?.length ?? 0;
+  const r = span.getBoundingClientRect();
+  const x = Math.max(r.left + 0.5, Math.min(r.right - 0.5, cx));
+  const hit = document.caretRangeFromPoint?.(x, Math.max(r.top + 1, Math.min(r.bottom - 1, cy)));
+  if (hit && hit.startContainer === text) return { node: text, offset: hit.startOffset };
+  // Words are stretched to fit their place on the page, so the share of the width is a fair guess.
+  if (cx <= r.left) return { node: text, offset: 0 };
+  if (cx >= r.right) return { node: text, offset: len };
+  return { node: text, offset: Math.round(((x - r.left) / (r.width || 1)) * len) };
 }
 
 /** The closest built-in font to the one on the page. */

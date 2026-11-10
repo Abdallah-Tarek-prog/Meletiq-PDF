@@ -92,7 +92,22 @@
 .pe-cell:hover .pe-check { opacity: 1; }
 .pe-num { margin-top: 8px; min-width: 26px; padding: 1px 8px; border-radius: 6px; text-align: center; font-size: 12px; font-variant-numeric: tabular-nums; background: var(--surface-3); color: var(--text); }
 .pe-drop { position: absolute; left: 0; top: 0; width: 4px; border-radius: 2px; background: var(--accent); z-index: 3; pointer-events: none; }
-.pe-fab { position: absolute; right: 26px; bottom: 26px; width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); box-shadow: var(--shadow); z-index: 5; transition: transform 120ms; }
+.pe-fab { position: absolute; right: 26px; bottom: 26px; width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); box-shadow: 0 3px 10px rgb(0 0 0 / .35), 0 1px 3px rgb(0 0 0 / .25); z-index: 5; transition: transform 120ms; }
+.pe-fab:focus-visible { outline: 3px solid var(--focus, var(--accent)); outline-offset: 3px; }
+/* Reordering: pages being moved fade in place, the others slide to show where they will land. */
+.pe-cell { touch-action: none; }
+.page-editor.dragging .pe-cell { transition: transform 160ms ease; cursor: grabbing; }
+.page-editor.dragging, .page-editor.dragging * { cursor: grabbing !important; }
+.pe-cell.moving .pe-figure { opacity: .35; }
+.pe-cell.moving .pe-canvas { outline: 2px dashed var(--accent); outline-offset: 4px; }
+.pe-cell.focused .pe-canvas { outline-color: var(--focus, var(--accent)); outline-style: solid; outline-width: 3px; box-shadow: 0 0 0 7px color-mix(in srgb, var(--accent) 25%, transparent); }
+.pe-ghost { position: fixed; left: 0; top: 0; z-index: 900; pointer-events: none; will-change: transform; }
+.pe-ghost-sheet { position: absolute; left: 0; top: 0; background: #fff; box-shadow: 0 8px 24px rgb(0 0 0 / .35); border-radius: 2px; overflow: hidden; outline: 2px solid var(--accent); }
+.pe-ghost-sheet canvas { display: block; width: 100%; height: 100%; }
+.pe-ghost-count { position: absolute; left: -10px; top: -10px; min-width: 24px; height: 24px; padding: 0 6px; border-radius: 12px; display: grid; place-items: center; background: var(--accent); color: var(--accent-ink); font: 600 12px/1 var(--font, system-ui); box-shadow: 0 2px 6px rgb(0 0 0 / .3); }
+.pe-hint { margin: 0; padding: 6px 16px; font-size: 12px; color: var(--muted); background: var(--canvas-bg); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+@media (prefers-reduced-motion: reduce) { .page-editor.dragging .pe-cell { transition: none; } }
 .pe-fab:hover { transform: scale(1.06); }
 .page-editor-open .stage > .page-pill, .page-editor-open .stage > .zoom-pill, .page-editor-open .stage > .style-bar { visibility: hidden; }
 

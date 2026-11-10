@@ -2,9 +2,9 @@
 
 import { zipSync, type Zippable } from 'fflate';
 import { openPdf, PdfOpenError } from './core/engine';
-import { annotBounds, noteRect, remapAnnot } from './core/geometry';
+import { annotBounds, headsOf, noteRect, remapAnnot } from './core/geometry';
 import { buildFile, inspectFile } from './core/jobs';
-import { toPdf, uid, type Annot, type BuildOptions, type ImageAsset, type PageRef } from './core/model';
+import { toPdf, uid, type Annot, type BuildOptions, type ImageAsset, type Kind, type PageRef } from './core/model';
 import { Session } from './core/session';
 import { compareFiles, diffWords } from './features/compare';
 import { exportDocx, exportHtml, exportImages, exportPptx, exportText, exportXlsx, linesOf, toParagraphs, withSavedPdf, type Progress } from './features/convert';
@@ -45,10 +45,11 @@ import { maybeShowGuide, showGuide } from './ui/guide';
 import { addClosed, listClosed, listCollections, listItems, moveCollectionFile, rememberTabOrder, removeClosed, updateCollection, type ClosedFile, type Collection } from './features/library';
 import { keyLabel, match, shortcutsDialog } from './ui/shortcuts';
 import { applyUiTheme, currentUiTheme, UI_THEMES } from './ui/themes';
-import { isReadingTool, REST_TOOL, Tools, type Tool } from './view/tools';
+import { DASHABLE, isReadingTool, REST_TOOL, Tools, type Tool } from './view/tools';
 import { installGestures } from './view/gestures';
 import { toScreen, viewportFor } from './core/model';
 import { Viewer, type PageView, type TabViewState } from './view/viewer';
+import { loadGhosts } from './view/widgets';
 
 
 const COLOURS = ['#111111', '#d92d20', '#f79009', '#ffd400', '#0b8a4f', '#1a56db', '#7a5af8', '#ffffff'];
@@ -68,9 +69,28 @@ function supportsStyle(a: Annot, key: string): boolean {
     case 'fontSize': return text || !!a.markdown || a.kind === 'math';
     case 'font': case 'fontName': case 'bold': case 'italic': case 'textColor': return text;
     case 'mdTheme': return !!a.markdown;
+    case 'dash': return DASHABLE.has(a.kind) && !a.field;
+    case 'heads': return a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline';
     default: return false;
   }
 }
+
+/** Objects that can be flattened one by one. Links, fields and pinned files would lose what they do. */
+function canFlatten(a: Annot): boolean {
+  return !a.flat && !a.field && !['link', 'attachment', 'redact'].includes(a.kind);
+}
+
+/** The kinds offered by "Flatten some", in plain words. */
+const FLATTEN_GROUPS: readonly { key: string; label: string; kinds: readonly Kind[] }[] = [
+  { key: 'ink', label: 'Pen and marker drawings', kinds: ['ink'] },
+  { key: 'lines', label: 'Lines and arrows', kinds: ['line', 'arrow', 'polyline'] },
+  { key: 'shapes', label: 'Boxes, ovals, polygons and clouds', kinds: ['rect', 'ellipse', 'polygon', 'cloud', 'whiteout'] },
+  { key: 'text', label: 'Text boxes, callouts and equations', kinds: ['text', 'callout', 'math'] },
+  { key: 'marks', label: 'Highlights and text marks', kinds: ['highlight', 'underline', 'strikeout', 'squiggly'] },
+  { key: 'pictures', label: 'Pictures, stamps and signatures', kinds: ['image', 'stamp'] },
+  { key: 'sticky', label: 'Sticky notes', kinds: ['note'] },
+  { key: 'measure', label: 'Measurements', kinds: ['measure'] },
+];
 
 function styleTool(a: Annot): Tool | null {
   if (a.markdown) return 'markdown';
@@ -98,9 +118,39 @@ const TOOL_HINTS: Partial<Record<Tool, string>> = {
   'field-signature': 'Drag where the signature should go. Others can sign there in their PDF app.',
   polyline: 'Click each point. Double-click or press Enter to finish.',
   cloud: 'Click each corner. Double-click or press Enter to finish.',
+  curve: 'Drag from where the line starts to where it ends. Then drag the diamond in its middle to change the bend.',
+  'curve-arrow': 'Drag from the start to where the arrow points. Then drag the diamond in its middle to change the bend.',
+  'double-arrow': 'Drag from one end to the other. Hold Shift for straight angles.',
+  'control-arrow': 'Click each point the arrow should pass through. Double-click or press Enter to finish. Drag any point afterwards.',
   perimeter: 'Click each point. Double-click or press Enter to finish.',
   area: 'Click each corner. Double-click or press Enter to finish.',
 };
+
+interface SplitLayout {
+  layout: 'side' | 'stack' | 'float';
+  /** The first pane's share of the width (side by side) or height (top and bottom). */
+  ratio: number;
+  /** The floating window, as shares of the space it floats in. */
+  float: { x: number; y: number; w: number; h: number };
+}
+const SPLIT_KEY = 'pdfy.splitLayout';
+const DEFAULT_FLOAT = { x: 0.5, y: 0.08, w: 0.46, h: 0.84 };
+
+function loadSplitLayout(): SplitLayout {
+  try {
+    const v = JSON.parse(localStorage.getItem(SPLIT_KEY) ?? '{}') as Partial<SplitLayout>;
+    const f = v.float;
+    return {
+      layout: v.layout === 'stack' || v.layout === 'float' ? v.layout : 'side',
+      ratio: typeof v.ratio === 'number' && v.ratio >= 0.1 && v.ratio <= 0.9 ? v.ratio : 0.5,
+      float: f && [f.x, f.y, f.w, f.h].every(n => typeof n === 'number' && Number.isFinite(n)) ? f : { ...DEFAULT_FLOAT },
+    };
+  } catch { return { layout: 'side', ratio: 0.5, float: { ...DEFAULT_FLOAT } }; }
+}
+
+function saveSplitLayout(v: SplitLayout) {
+  try { localStorage.setItem(SPLIT_KEY, JSON.stringify(v)); } catch { /* Storage may be off. */ }
+}
 
 interface DocumentPane {
   viewer: Viewer; tools: Tools; imageBar: ImageBar; el: HTMLElement; header: HTMLElement;
@@ -122,7 +172,12 @@ export class App {
   splitView = false;
   private documentWorkspace!: HTMLElement;
   private documentPanes!: HTMLElement;
-  private tabstrip!: HTMLElement;
+  /** Each pane's column: its tab bar on top of its document. */
+  private paneCols: HTMLElement[] = [];
+  /** The bar between the two panes, dragged to share the space. */
+  private divider: HTMLElement | null = null;
+  /** How the two panes are shown, how the space is shared, and where the floating one sits. */
+  private split = loadSplitLayout();
   private pageControls!: HTMLElement;
   private zoomControls!: HTMLElement;
   private splitButton = h('button', { class: 'icon-btn tab-split', title: 'View PDFs side by side', 'aria-label': 'Side by side', 'aria-pressed': 'false', onclick: () => this.toggleSplitView() }, icon('compareHold', 16));
@@ -201,9 +256,10 @@ export class App {
     leftPane.append(empty);
     this.panes.push({ viewer: this.viewer, tools: this.tools, imageBar: this.imageBar, el: leftPane, header: leftHeader, tabs: this.tabsEl, empty, session: null, mode: 'view' });
     this.bindPaneFocus(0);
-    this.tabstrip = h('div', { class: 'tabstrip' }, leftHeader);
-    this.documentPanes = h('div', { class: 'document-panes' }, leftPane);
-    this.documentWorkspace = h('div', { class: 'document-workspace' }, this.tabstrip, this.documentPanes);
+    const leftCol = h('div', { class: 'pane-col', 'data-pane': '0' }, h('div', { class: 'tabstrip' }, leftHeader), leftPane);
+    this.paneCols.push(leftCol);
+    this.documentPanes = h('div', { class: 'document-panes' }, leftCol);
+    this.documentWorkspace = h('div', { class: 'document-workspace' }, this.documentPanes);
 
     // One shared toolbar follows the selected document pane.
     root.append(
@@ -296,16 +352,30 @@ export class App {
         { icon: 'open', label: 'Browse file', run: () => this.openDialog() },
         { icon: 'newDoc', label: 'Create document', run: () => this.createDocument() },
       ] }] }, this.chromeHooks) }, icon('plus', 15));
-      const header = h('div', { class: 'pane-tabbar', 'data-pane': '1' }, home, tabs, add);
+      const layoutBtn: HTMLButtonElement = h('button', { class: 'icon-btn tab-layout', title: 'How the two panes are shown: side by side, top and bottom, or a floating window', 'aria-label': 'Pane layout',
+        onclick: () => showDropdown(layoutBtn, { sections: [{ name: 'Two panes', items: [
+          { icon: 'splitSide', label: 'Side by side', title: 'Left and right, with a bar between them to drag', run: () => this.setSplitLayout('side'), on: () => this.split.layout === 'side' },
+          { icon: 'splitStack', label: 'Top and bottom', title: 'One above the other, with a bar between them to drag', run: () => this.setSplitLayout('stack'), on: () => this.split.layout === 'stack' },
+          { icon: 'splitFloat', label: 'Floating window', title: 'This pane floats over the other. Drag its tab bar to move it and its edges to resize it', run: () => this.setSplitLayout('float'), on: () => this.split.layout === 'float' },
+          { icon: 'fitWidth', label: 'Equal sizes', title: 'Share the space half and half', run: () => this.resetSplitSize() },
+          { icon: 'close', label: 'Back to one pane', title: 'Merge the tabs into one pane. Nothing is closed', run: () => this.toggleSplitView() },
+        ] }] }, this.chromeHooks) }, icon('splitSide', 15));
+      const header = h('div', { class: 'pane-tabbar', 'data-pane': '1' }, home, tabs, add, layoutBtn);
       const empty = this.emptyPane(1);
       const el = h('div', { class: 'stage document-pane', 'data-pane': '1', role: 'region', 'aria-label': 'Right document pane' }, viewerElement, empty);
       const pane: DocumentPane = { viewer, tools, imageBar, el, header, tabs, empty, session: null, mode: 'view' };
       this.panes.push(pane); this.bindPaneFocus(1); this.wireViewer(pane); this.study.watchViewer(viewer);
-      this.documentPanes.append(el); this.tabstrip.append(header);
+      const col = h('div', { class: 'pane-col', 'data-pane': '1' }, h('div', { class: 'tabstrip' }, header), el);
+      this.paneCols.push(col);
+      this.divider = this.makeDivider();
+      this.documentPanes.append(this.divider, col);
+      this.makeFloating(col);
     }
     this.splitView = true;
     this.panes[1].el.hidden = false; this.panes[1].header.hidden = false;
+    this.paneCols[1].hidden = false;
     this.documentWorkspace.classList.add('split-workspace');
+    this.applySplitLayout();
     for (const pane of this.panes) { pane.viewer.bottomInset = 112; pane.viewer.relayout(pane.viewer.fit !== 'none'); }
     this.splitButton.setAttribute('aria-pressed', 'true'); this.splitButton.title = 'Return to one document pane';
     this.refresh();
@@ -325,11 +395,178 @@ export class App {
     this.focusPane(0);
     this.splitView = false;
     this.panes[1].el.hidden = true; this.panes[1].header.hidden = true;
+    this.paneCols[1].hidden = true;
     this.documentWorkspace.classList.remove('split-workspace');
+    this.applySplitLayout();
     this.panes[0].viewer.bottomInset = 56; this.panes[0].viewer.relayout(this.panes[0].viewer.fit !== 'none');
     this.splitButton.setAttribute('aria-pressed', 'false'); this.splitButton.title = 'View PDFs side by side';
     this.activate(active ?? this.panes[0].session ?? this.sessions[0] ?? null);
     this.sortOpenedTabs(); this.refresh();
+  }
+
+  // ---- Two panes: sharing the space, and the floating window ----
+
+  /** Side by side, top and bottom, or the second pane as a floating window. Remembered. */
+  setSplitLayout(layout: SplitLayout['layout']) {
+    if (!this.splitView) this.toggleSplitView();
+    this.split.layout = layout;
+    saveSplitLayout(this.split);
+    this.applySplitLayout();
+    this.syncRibbon();
+  }
+
+  private resetSplitSize() {
+    this.split.ratio = 0.5;
+    this.split.float = { ...DEFAULT_FLOAT };
+    saveSplitLayout(this.split);
+    this.applySplitLayout();
+  }
+
+  /** Puts the panes where the chosen layout says, with the saved sizes, kept inside the window. */
+  private applySplitLayout() {
+    const ws = this.documentWorkspace, panes = this.documentPanes, [left, right] = this.paneCols;
+    const on = this.splitView && !!right;
+    const layout = on ? this.split.layout : null;
+    ws.classList.toggle('split-side', layout === 'side');
+    ws.classList.toggle('split-stack', layout === 'stack');
+    ws.classList.toggle('split-float', layout === 'float');
+    if (this.divider) {
+      this.divider.hidden = !on || layout === 'float';
+      this.divider.setAttribute('aria-orientation', layout === 'stack' ? 'horizontal' : 'vertical');
+      this.divider.setAttribute('aria-valuenow', String(Math.round(this.split.ratio * 100)));
+      this.divider.title = layout === 'stack' ? 'Drag to share the height. Double-click for equal sizes.' : 'Drag to share the width. Double-click for equal sizes.';
+    }
+    const btn = this.panes[1]?.header.querySelector('.tab-layout');
+    if (btn) btn.replaceChildren(icon(layout === 'stack' ? 'splitStack' : layout === 'float' ? 'splitFloat' : 'splitSide', 15));
+    if (!on || !right) {
+      left.style.flex = '';
+      return;
+    }
+    if (layout === 'float') {
+      left.style.flex = '1 1 auto';
+      right.style.flex = '';
+      this.placeFloating();
+      return;
+    }
+    right.classList.remove('floating');
+    for (const k of ['left', 'top', 'width', 'height'] as const) right.style[k] = '';
+    // The share is kept within limits so neither pane can be squeezed to nothing.
+    const size = layout === 'stack' ? panes.clientHeight : panes.clientWidth;
+    const min = layout === 'stack' ? 150 : 260;
+    const ratio = size > min * 2 ? Math.max(min / size, Math.min(1 - min / size, this.split.ratio)) : 0.5;
+    left.style.flex = `${ratio} 1 0px`;
+    right.style.flex = `${1 - ratio} 1 0px`;
+  }
+
+  private makeDivider(): HTMLElement {
+    const bar = h('div', { class: 'pane-divider', role: 'separator', tabindex: 0, 'aria-label': 'Resize the two panes', 'aria-valuemin': 10, 'aria-valuemax': 90 });
+    const setRatio = (r: number) => {
+      this.split.ratio = Math.max(0.1, Math.min(0.9, r));
+      this.applySplitLayout();
+    };
+    let frame = 0;
+    bar.addEventListener('pointerdown', e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      bar.setPointerCapture(e.pointerId);
+      bar.classList.add('dragging');
+      this.documentWorkspace.classList.add('resizing-panes');
+      const box = this.documentPanes.getBoundingClientRect();
+      const move = (m: PointerEvent) => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(() => setRatio(this.split.layout === 'stack' ? (m.clientY - box.top) / box.height : (m.clientX - box.left) / box.width));
+      };
+      const up = () => {
+        bar.removeEventListener('pointermove', move);
+        bar.removeEventListener('pointerup', up);
+        bar.removeEventListener('pointercancel', up);
+        bar.classList.remove('dragging');
+        this.documentWorkspace.classList.remove('resizing-panes');
+        saveSplitLayout(this.split);
+      };
+      bar.addEventListener('pointermove', move);
+      bar.addEventListener('pointerup', up);
+      bar.addEventListener('pointercancel', up);
+    });
+    bar.addEventListener('dblclick', () => this.resetSplitSize());
+    bar.addEventListener('keydown', e => {
+      const back = this.split.layout === 'stack' ? 'ArrowUp' : 'ArrowLeft', fwd = this.split.layout === 'stack' ? 'ArrowDown' : 'ArrowRight';
+      const step = e.shiftKey ? 0.1 : 0.02;
+      if (e.key === back) setRatio(this.split.ratio - step);
+      else if (e.key === fwd) setRatio(this.split.ratio + step);
+      else if (e.key === 'Home') setRatio(0.1);
+      else if (e.key === 'End') setRatio(0.9);
+      else if (e.key === 'Enter') this.resetSplitSize();
+      else return;
+      e.preventDefault(); e.stopPropagation();
+      saveSplitLayout(this.split);
+    });
+    return bar;
+  }
+
+  /** The second pane as a floating window: its tab bar moves it, its edges and corners resize it. */
+  private makeFloating(col: HTMLElement) {
+    for (const edge of ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw']) col.append(h('div', { class: `float-edge e-${edge}`, 'data-edge': edge, 'aria-hidden': 'true' }));
+    let lastGrab = { at: 0, x: 0, y: 0 };
+    col.addEventListener('pointerdown', e => {
+      if (this.split.layout !== 'float' || !this.splitView || e.button !== 0) return;
+      const target = e.target as Element;
+      const edge = target.closest('.float-edge')?.getAttribute('data-edge') ?? '';
+      // The tab bar's empty space moves the window; tabs and buttons keep working.
+      const grab = !edge && target.closest('.tabstrip') && !target.closest('.doc-tab, button, input, select, .tab-group');
+      if (!edge && !grab) return;
+      e.preventDefault();
+      // A second press on the tab bar straight after the first (a double-click) docks it beside the other pane.
+      if (grab && performance.now() - lastGrab.at < 450 && Math.hypot(e.clientX - lastGrab.x, e.clientY - lastGrab.y) < 6) {
+        lastGrab = { at: 0, x: 0, y: 0 };
+        this.setSplitLayout('side');
+        return;
+      }
+      if (grab) lastGrab = { at: performance.now(), x: e.clientX, y: e.clientY };
+      col.setPointerCapture(e.pointerId);
+      const area = this.documentPanes.getBoundingClientRect();
+      const start = col.getBoundingClientRect();
+      const sx = e.clientX, sy = e.clientY;
+      col.classList.add(edge ? 'resizing' : 'moving');
+      const MIN_W = 280, MIN_H = 200;
+      const move = (m: PointerEvent) => {
+        const dx = m.clientX - sx, dy = m.clientY - sy;
+        let l = start.left - area.left, t = start.top - area.top, w = start.width, ht = start.height;
+        if (!edge) { l += dx; t += dy; }
+        if (edge.includes('e')) w = Math.max(MIN_W, start.width + dx);
+        if (edge.includes('s')) ht = Math.max(MIN_H, start.height + dy);
+        if (edge.includes('w')) { w = Math.max(MIN_W, start.width - dx); l = start.right - area.left - w; }
+        if (edge.includes('n')) { ht = Math.max(MIN_H, start.height - dy); t = start.bottom - area.top - ht; }
+        this.split.float = { x: l / area.width, y: t / area.height, w: w / area.width, h: ht / area.height };
+        this.placeFloating();
+      };
+      const up = () => {
+        col.removeEventListener('pointermove', move);
+        col.removeEventListener('pointerup', up);
+        col.removeEventListener('pointercancel', up);
+        col.classList.remove('resizing', 'moving');
+        saveSplitLayout(this.split);
+      };
+      col.addEventListener('pointermove', move);
+      col.addEventListener('pointerup', up);
+      col.addEventListener('pointercancel', up);
+    }, true);
+    new ResizeObserver(() => { if (this.splitView && this.split.layout === 'float') this.placeFloating(); }).observe(this.documentPanes);
+  }
+
+  /** Places the floating window from its saved share of the space, kept fully reachable. */
+  private placeFloating() {
+    const col = this.paneCols[1];
+    if (!col) return;
+    const area = this.documentPanes;
+    const W = area.clientWidth, H = area.clientHeight;
+    if (!W || !H) return;
+    const f = this.split.float;
+    const w = Math.min(W, Math.max(Math.min(280, W), f.w * W)), ht = Math.min(H, Math.max(Math.min(200, H), f.h * H));
+    // At least the tab bar stays inside, so the window can always be grabbed again.
+    const x = Math.max(0, Math.min(W - w, f.x * W)), y = Math.max(0, Math.min(H - Math.min(ht, 60), f.y * H));
+    col.classList.add('floating');
+    Object.assign(col.style, { left: `${x}px`, top: `${y}px`, width: `${w}px`, height: `${Math.min(ht, H - y)}px` });
   }
 
   /** Move the existing tab and its reading state, preserving the session and all unsaved edits. */
@@ -410,8 +647,11 @@ export class App {
     onSettings(() => { for (const pane of this.panes) pane.tools.syncCursor(); this.syncRibbon(); });
     this.pageInput.addEventListener('change', () => {
       const n = parseInt(this.pageInput.value, 10);
-      if (Number.isFinite(n)) this.viewer.goTo(n - 1);
+      if (Number.isFinite(n)) this.viewer.goTo(n - 1, 0, true);
       this.viewer.scroller.focus();
+    });
+    this.pageInput.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); this.pageInput.value = String(this.viewer.current + 1); this.viewer.scroller.focus({ preventScroll: true }); }
     });
     this.zoomInput.addEventListener('change', () => {
       const n = parseFloat(this.zoomInput.value);
@@ -476,7 +716,7 @@ export class App {
       onclick: safe(() => { run(); this.selBar.hidden = true; }, title),
     }, icon(ic, 16));
     this.selBar.append(
-      act('book', 'Look up this word (Ctrl+L)', () => this.study.lookupSelection()),
+      act('book', `Look up this word (${keyLabel('lookup')})`, () => this.study.lookupSelection()),
       act('highlight', 'Highlight', () => this.tools.markSelection('highlight')),
       act('underline', 'Underline', () => this.tools.markSelection('underline')),
       act('strike', 'Strikeout', () => this.tools.markSelection('strikeout')),
@@ -586,6 +826,10 @@ export class App {
       scale: act('scale', 'Scale', () => this.setMeasureScale(), 'Set the real-world scale'),
       polygon: tool('polygon', 'polygon', 'Polygon', undefined, 'Click points, double-click to finish'),
       polyline: tool('polyline', 'polyline', 'Polyline', undefined, 'Click points, double-click to finish'),
+      doubleArrow: tool('double-arrow', 'doubleArrow', 'Double arrow', undefined, 'An arrow with a head at both ends'),
+      curve: tool('curve', 'curve', 'Curved line', undefined, 'Drag from start to end. Drag the middle handle to change the bend'),
+      curveArrow: tool('curve-arrow', 'curveArrow', 'Curved arrow', undefined, 'Drag from start to end. Drag the middle handle to change the bend', ['Curve arrow']),
+      controlArrow: tool('control-arrow', 'controlArrow', 'Control arrow', undefined, 'Click points the arrow should pass through; double-click or Enter to finish. Drag any point later', ['Path arrow']),
       cloud: tool('cloud', 'cloud', 'Cloud', undefined, 'Click points, double-click to finish'),
       markRedact: tool('redact', 'redact', 'Mark redaction', undefined, 'Drag over what should be removed'),
       findRedact: act('searchRedact', 'Find & redact', () => this.panels.show('search'), 'Search, then mark all results'),
@@ -661,6 +905,7 @@ export class App {
       // Tools
       compress: act('compress', 'Compress', () => this.compressDialog()),
       flatten: act('flatten', 'Flatten', () => this.flatten(true, true), 'Make all annotations part of the page'),
+      flattenSome: act('flatten', 'Flatten some…', () => this.flattenSomeDialog(), 'Choose which kinds to flatten, such as ink or arrows, on this page or every page', true, { aka: ['Flatten selected', 'Flatten by type'] }),
       compare: act('compare', 'Compare', () => this.compareDialog(), 'Compare with another PDF'),
       textCompare: act('toText', 'Text compare', () => this.textCompareDialog(), 'Compare two pieces of text', false),
       batch: act('batch', 'Batch', () => this.batchDialog(), 'Do the same job on many PDFs', false),
@@ -675,6 +920,8 @@ export class App {
       onePage: act('single', 'One page', () => this.viewer.setLayout('single'), undefined, true, { on: () => this.viewer.layout === 'single' }),
       twoPages: act('facing', 'Two pages', () => this.viewer.setLayout('facing'), undefined, true, { on: () => this.viewer.layout === 'facing' }),
       splitView: act('compareHold', 'Side by side', () => this.toggleSplitView(), 'Two document panes with independent tabs', false, { on: () => this.splitView }),
+      splitStack: act('splitStack', 'Top and bottom', () => this.setSplitLayout('stack'), 'Two document panes, one above the other', false, { on: () => this.splitView && this.split.layout === 'stack' }),
+      splitFloat: act('splitFloat', 'Floating pane', () => this.setSplitLayout('float'), 'The second document in a window you can move and resize over the first', false, { on: () => this.splitView && this.split.layout === 'float', aka: ['Floating window'] }),
       normal: act('sun', 'Normal', () => this.setReading('normal'), 'Normal page colours', true, { on: () => this.reading === 'normal' }),
       night: act('moon', 'Night', () => this.setReading('night'), 'Dark pages for reading at night', true, { on: () => this.reading === 'night' }),
       sepia: act('book', 'Sepia', () => this.setReading('sepia'), 'Warm pages for long reading', true, { on: () => this.reading === 'sepia' }),
@@ -693,7 +940,7 @@ export class App {
           { name: 'Convert', items: [C.toImages, C.toText, C.toHtml, C.toWord, C.toExcel, C.toPpt, C.wordEditor, C.imagesToPdf, C.officeToPdf, C.webToPdf, C.scan, C.convertImage, C.ocr] },
           { name: 'Protect and sign', items: [C.addPassword, C.removePassword, C.certSign, C.createId, C.findRedact, C.applyRedact, C.cleanMeta, C.properties, C.check, C.pdfa] },
           { name: 'Forms', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign, C.detectFields, C.flattenForms, C.formsHelp] },
-          { name: 'Tools', items: [C.compress, C.flatten, C.compare, C.textCompare, C.batch, C.exportNotes, C.importNotes, C.pageTheme, C.allImages] },
+          { name: 'Tools', items: [C.compress, C.flatten, C.flattenSome, C.compare, C.textCompare, C.batch, C.exportNotes, C.importNotes, C.pageTheme, C.allImages] },
         ],
       }),
     };
@@ -701,7 +948,7 @@ export class App {
       icon: 'view', label: 'View', title: 'Page layout, zoom, page colours, reading and theme', needsDoc: false,
       menu: () => ({
         grouped: true, sections: [
-          { name: 'Layout', items: [C.scroll, C.onePage, C.twoPages, C.splitView] },
+          { name: 'Layout', items: [C.scroll, C.onePage, C.twoPages, C.splitView, C.splitStack, C.splitFloat] },
           { name: 'Zoom', items: [C.fitWidth, C.fitPage, C.zoomIn, C.zoomOut] },
           { name: 'Page colours', items: [C.normal, C.night, C.sepia] },
           { name: 'Reading', items: [C.reflow, C.readAloud, C.fullscreen] },
@@ -714,7 +961,14 @@ export class App {
       menu: () => ({ sections: [{ name: 'Meletiq PDF', items: [C.new, C.home, C.addToCollection, C.reopenClosed, C.prefs, C.noteThemes, C.shortcuts, C.guide, C.about] }] }),
     };
     C.measureMenu = { icon: 'measure', label: 'Measure', title: 'Distance, perimeter and area', needsDoc: true, on: () => ['distance', 'perimeter', 'area'].includes(this.tools.tool), menu: () => ({ sections: [{ name: 'Measure', items: [C.distance, C.perimeter, C.area, C.scale] }] }) };
-    C.shapesMenu = { icon: 'shapes', label: 'Shapes', title: 'Polygon, polyline and cloud', needsDoc: true, aka: ['Shape to...'], on: () => ['polygon', 'polyline', 'cloud'].includes(this.tools.tool), menu: () => ({ sections: [{ name: 'Shapes', items: [C.polygon, C.polyline, C.cloud] }] }) };
+    C.shapesMenu = {
+      icon: 'shapes', label: 'Shapes', title: 'Curved, double and control arrows, curved lines, polygon, polyline and cloud', needsDoc: true, aka: ['Shape to...', 'Lines and arrows'],
+      on: () => ['polygon', 'polyline', 'cloud', 'curve', 'curve-arrow', 'double-arrow', 'control-arrow'].includes(this.tools.tool),
+      menu: () => ({ sections: [
+        { name: 'Lines and arrows', items: [C.line, C.arrow, C.doubleArrow, C.curve, C.curveArrow, C.controlArrow] },
+        { name: 'Shapes', items: [C.polygon, C.polyline, C.cloud] },
+      ] }),
+    };
     C.redactMenu = { icon: 'redact', label: 'Redaction', title: 'Remove text and pictures for good', needsDoc: true, on: () => ['redact', 'whiteout'].includes(this.tools.tool), menu: () => ({ sections: [{ name: 'Redaction', items: [C.markRedact, C.findRedact, C.applyRedact, C.whiteout] }] }) };
     C.imageMenu = { icon: 'contrast', label: 'Image theme', title: 'Paste a picture and turn it light or dark', needsDoc: true, aka: ['Theme'], on: () => this.tools.tool === 'snip', menu: () => ({ sections: [{ name: 'Pictures and themes', items: [C.pasteImage, C.themeSnip, C.pageTheme, C.allImages] }] }) };
     C.insertMenu = { icon: 'plus', label: 'Insert', title: 'Links, files and voice notes', needsDoc: true, menu: () => ({ sections: [{ name: 'Insert', items: [C.link, C.attach, C.voice, C.pasteImage, C.stamper] }] }) };
@@ -854,6 +1108,13 @@ export class App {
     const tool = this.tools.tool;
     // Reading with nothing chosen needs no style row, so it stays out of the way, as in Xodo.
     bar.classList.toggle('quiet', this.mode === 'view' && !sel && !this.viewer.extra.size && tool === 'hand');
+    const chosenNow = this.viewer.selectedAnnots();
+    // Pictures have their own bar over them; their Flatten is in the right-click menu.
+    const pictureOnly = !!sel && !this.viewer.extra.size && ['image', 'whiteout', 'redact', 'link'].includes(sel.annot.kind);
+    if (chosenNow && !pictureOnly && chosenNow.annots.some(canFlatten)) {
+      bar.append(h('button', { class: 'btn small style-flatten', title: 'Merge the selected objects into the page. They are drawn into the page when you save and can no longer be moved. Ctrl+Z undoes it.',
+        onclick: () => this.flattenObjects([{ page: chosenNow.page, annots: chosenNow.annots }]) }, icon('flatten', 14), 'Flatten'));
+    }
     if (this.viewer.extra.size) {
       bar.append(h('span', { class: 'style-hint', title: 'Properties follow the most common selected type. Changes apply to selected objects that support that property.' }, `${this.viewer.extra.size + 1} selected`));
       bar.append(h('button', { class: 'btn small', title: 'Align selected objects', onclick: (e: MouseEvent) => {
@@ -889,6 +1150,24 @@ export class App {
     if (this.mixedStyle('opacity')) { op.prepend(h('option', { value: '', selected: true }, 'Mixed')); op.value = ''; }
     op.addEventListener('change', () => apply({ opacity: +op.value }));
     bar.append(h('label', null, 'Opacity', op));
+    // Solid, dashed or dotted, for lines, arrows and outlined shapes.
+    const lineTools = ['curve', 'curve-arrow', 'double-arrow', 'control-arrow'];
+    if (DASHABLE.has(kind as Kind) || lineTools.includes(kind)) {
+      const now = sel ? sel.annot.dash : this.tools.style(tool).dash;
+      const ls = h('select', { 'aria-label': 'Line style' }, ...([['', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']] as const).map(([value, label]) => h('option', { value, selected: (now ?? '') === value }, label)));
+      if (this.mixedStyle('dash')) { ls.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); ls.value = 'mixed'; }
+      ls.addEventListener('change', () => apply({ dash: (ls.value || undefined) as Annot['dash'] }));
+      bar.append(h('label', null, 'Line', ls));
+    }
+    // Which ends have an arrowhead, for a chosen line, arrow, curve or polyline.
+    if (sel && supportsStyle(sel.annot, 'heads')) {
+      const ends = headsOf(sel.annot);
+      const now = ends.start && ends.end ? 'both' : ends.start ? 'start' : ends.end ? 'end' : 'none';
+      const es = h('select', { 'aria-label': 'Arrowheads' }, ...([['none', 'None'], ['end', 'At the end'], ['start', 'At the start'], ['both', 'Both ends']] as const).map(([value, label]) => h('option', { value, selected: now === value }, label)));
+      if (this.mixedStyle('heads')) { es.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); es.value = 'mixed'; }
+      es.addEventListener('change', () => apply({ heads: es.value as Annot['heads'] }));
+      bar.append(h('label', null, 'Heads', es));
+    }
     if (kind === 'text' || kind === 'callout') {
       const cur = sel?.annot ?? this.tools.style(tool);
       const font = fontButton({ fontName: cur.fontName, font: cur.font }, c => apply({ fontName: c.fontName, font: c.font ?? cur.font }));
@@ -980,7 +1259,7 @@ export class App {
         const tool = styleTool(after);
         if (tool && !remembered.has(tool)) {
           remembered.add(tool);
-          const { textColor: _tc, mdTheme: _md, ...defaults } = changes;
+          const { textColor: _tc, mdTheme: _md, heads: _h, ...defaults } = changes;
           this.tools.setStyle(defaults as never, tool);
         }
       }
@@ -1718,13 +1997,15 @@ export class App {
         { label: 'Duplicate', icon: 'copy', key: 'Ctrl+D', run: () => { this.clip = { annots: [annot], pageId: page.id }; this.pasteClip(); } },
         { label: 'Bring to front', icon: 'layers', run: () => session.reorderAnnot(page, annot, true), disabled: annot.ghost },
         { label: 'Send to back', icon: 'layers', run: () => session.reorderAnnot(page, annot, false), disabled: annot.ghost },
+        { label: (this.viewer.selectedAnnots()?.annots.length ?? 1) > 1 ? 'Flatten selected into the page' : 'Flatten into the page', icon: 'flatten', disabled: !canFlatten(annot),
+          run: () => { const chosen = this.viewer.selectedAnnots(); this.flattenObjects([{ page, annots: chosen?.page === page ? chosen.annots : [annot] }]); } },
         null,
         { label: 'Delete', icon: 'trash', key: 'Del', danger: true, run: () => this.deleteSelection() },
       );
     } else {
       if (selected) {
         items.push(
-          { label: 'Look up', icon: 'book', key: 'Ctrl+L', run: () => this.study.lookupSelection() },
+          { label: 'Look up', icon: 'book', key: keyLabel('lookup'), run: () => this.study.lookupSelection() },
           { label: 'Copy text', icon: 'copy', key: 'Ctrl+C', run: () => navigator.clipboard?.writeText(selected) },
           null,
         );
@@ -1810,20 +2091,27 @@ export class App {
       if (host) window.getSelection()?.selectAllChildren(host);
       return;
     }
-    if (e.key === ' ' && this.session && !e.repeat && !target.closest?.('button, a[href], [role=button]')) {
+    if (e.key === ' ' && this.session && !target.closest?.('button, a[href], [role=button], .side, .page-editor, .start')) {
       e.preventDefault();
-      const back = this.tools.tool;
+      if (e.repeat) return;
+      const back = this.tools.tool, viewer = this.viewer, upward = e.shiftKey, pressedAt = performance.now();
+      let pressed = false;
       this.tools.setTool('hand');
       this.tools.holdPan(true);
+      const press = () => { pressed = true; };
+      viewer.scroller.addEventListener('pointerdown', press, true);
       // Space released, or the window left while it was held: the tool from before comes back.
+      // A quick tap with no drag scrolls one screen, as in other readers; Shift+Space goes back up.
       const up = (u: Event) => {
         if (u instanceof KeyboardEvent && u.key !== ' ') return;
-        document.removeEventListener('keyup', up);
+        document.removeEventListener('keyup', up, true);
         window.removeEventListener('blur', up);
+        viewer.scroller.removeEventListener('pointerdown', press, true);
         this.tools.holdPan(false);
         if (this.tools.tool === 'hand') this.tools.setTool(back);
+        if (u instanceof KeyboardEvent && !pressed && performance.now() - pressedAt < 400) this.scrollScreen(viewer, upward || u.shiftKey ? -1 : 1);
       };
-      document.addEventListener('keyup', up);
+      document.addEventListener('keyup', up, true);
       window.addEventListener('blur', up);
       return;
     }
@@ -1849,6 +2137,26 @@ export class App {
       return;
     }
     if (e.key === 'Enter' && this.tools.finishClickShape()) return;
+    // With an object chosen, Tab moves to the next one and Enter opens it for editing.
+    if (e.key === 'Tab' && !e.altKey && this.viewer.selection && this.viewer.scroller.contains(target) || (e.key === 'Tab' && this.viewer.selection && target === document.body)) {
+      e.preventDefault();
+      this.selectNextObject(e.shiftKey ? -1 : 1);
+      return;
+    }
+    // Enter on a focused button or menu item belongs to that button, so only the page or nothing in particular counts.
+    const onPage = this.viewer.scroller.contains(target) || target === document.body;
+    if (e.key === 'Enter' && !e.altKey && onPage && this.viewer.selection && !this.viewer.extra.size) {
+      const chosen = this.viewer.selectedAnnot(), v = chosen && this.viewer.views.get(chosen.page.id);
+      if (chosen && v) {
+        e.preventDefault();
+        const a = chosen.annot;
+        if (a.kind === 'text' || a.kind === 'callout') this.tools.openEditor(v, a, false);
+        else if (a.kind === 'math') void this.study.editEquation(v, a);
+        else if (a.kind === 'attachment') this.openAttachment(a);
+        else if (a.kind !== 'image') this.tools.openCommentEditor(v, a);
+        return;
+      }
+    }
     if (e.key === 'Delete' || e.key === 'Backspace') {
       if (this.viewer.selection) { e.preventDefault(); this.deleteSelection(); }
       return;
@@ -1868,9 +2176,96 @@ export class App {
       this.session!.replaceAnnot(sel.page, sel.annot, remapAnnot(rest as Annot, r, [r[0] + px, r[1] + py, r[2] + px, r[3] + py]), 'Move');
       return;
     }
-    if (!this.session) return;
-    if (e.key === 'PageDown' && this.viewer.layout === 'single') { e.preventDefault(); this.viewer.goTo(this.viewer.current + 1); }
-    else if (e.key === 'PageUp' && this.viewer.layout === 'single') { e.preventDefault(); this.viewer.goTo(this.viewer.current - 1); }
+    if (!this.session || this.pageEditor.isOpen) return;
+    if (this.navigateByKey(e, target)) e.preventDefault();
+  }
+
+  /**
+   * Moving around with the keyboard, wherever the keyboard is, unless a list, menu or box is using
+   * the keys itself. Up and Down scroll; Page Up and Page Down move a screen; Left and Right turn the
+   * page whenever the page is not wider than the window; Alt+Left and Alt+Right go back and forward
+   * after a jump. In One page view the arrows carry on to the next page at the end of a page.
+   */
+  private navigateByKey(e: KeyboardEvent, target: HTMLElement): boolean {
+    if (e.ctrlKey || e.metaKey) return false;
+    const v = this.viewer, sc = v.scroller;
+    const inViewer = sc.contains(target);
+    // Keys typed in panels, Home, menus and tab bars belong to them.
+    if (!inViewer && target !== document.body && !target.closest('.toolbar, .titlebar, .page-pill, .zoom-pill, .style-bar, .tab-home, .tab-add, .tab-split')) return false;
+    const pages = this.session?.pages.length ?? 0;
+    const step = v.layout === 'facing' ? 2 : 1;
+    const wide = sc.scrollWidth > sc.clientWidth + 1;
+    const atBottom = sc.scrollTop + sc.clientHeight >= sc.scrollHeight - v.bottomInset - 2;
+    const atTop = sc.scrollTop <= 1;
+    switch (e.key) {
+      case 'ArrowLeft': case 'ArrowRight': {
+        const dir = e.key === 'ArrowRight' ? 1 : -1;
+        if (e.altKey) { if (dir < 0) v.back(); else v.forward(); return true; }
+        if (e.shiftKey) return false;
+        if (wide && v.layout === 'continuous') { if (inViewer) return false; sc.scrollBy({ left: dir * 60 }); return true; }
+        v.goTo(Math.max(0, Math.min(pages - 1, v.current + dir * step)));
+        return true;
+      }
+      case 'ArrowUp': case 'ArrowDown': {
+        const dir = e.key === 'ArrowDown' ? 1 : -1;
+        if (e.altKey || e.shiftKey) return false;
+        // One page at a time: past the end of this page, the next one comes.
+        if (v.layout !== 'continuous' && (dir > 0 ? atBottom : atTop)) {
+          const next = v.current + dir * step;
+          if (next < 0 || next >= pages) return true;
+          v.goTo(next);
+          if (dir < 0) requestAnimationFrame(() => { sc.scrollTop = sc.scrollHeight; });
+          return true;
+        }
+        if (inViewer) return false;
+        sc.scrollBy({ top: dir * 48 });
+        return true;
+      }
+      case 'PageDown': case 'PageUp': {
+        const dir = e.key === 'PageDown' ? 1 : -1;
+        if (v.layout !== 'continuous') { v.goTo(Math.max(0, Math.min(pages - 1, v.current + dir * step))); return true; }
+        if (inViewer) return false;
+        this.scrollScreen(v, dir);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** One screen down or up, keeping a strip of the last screen in view for context. */
+  private scrollScreen(v: Viewer, dir: number) {
+    const sc = v.scroller;
+    if (v.layout !== 'continuous') {
+      const atEnd = dir > 0 ? sc.scrollTop + sc.clientHeight >= sc.scrollHeight - v.bottomInset - 2 : sc.scrollTop <= 1;
+      if (atEnd) { v.goTo(Math.max(0, Math.min((this.session?.pages.length ?? 1) - 1, v.current + dir * (v.layout === 'facing' ? 2 : 1)))); return; }
+    }
+    sc.scrollBy({ top: dir * Math.max(40, sc.clientHeight - 48), behavior: 'smooth' });
+  }
+
+  /** Chooses the next or previous object, in reading order across pages, and brings it into view. */
+  private selectNextObject(dir: number) {
+    const s = this.session, cur = this.viewer.selectedAnnot();
+    if (!s || !cur) return;
+    const order: { page: PageRef; a: Annot }[] = [];
+    for (const page of s.pages) {
+      const vp = viewportFor(page, 1);
+      const items = page.annots.filter(a => !a.flat).map(a => {
+        const b = annotBounds(a), p0 = toScreen(vp, b[0], b[1]), p1 = toScreen(vp, b[2], b[3]);
+        return { a, y: Math.min(p0[1], p1[1]), x: Math.min(p0[0], p1[0]) };
+      }).sort((m, n) => Math.abs(m.y - n.y) > 4 ? m.y - n.y : m.x - n.x);
+      for (const it of items) order.push({ page, a: it.a });
+    }
+    const at = order.findIndex(o => o.a.id === cur.annot.id);
+    const next = order[(at + dir + order.length) % order.length];
+    if (!next) return;
+    this.viewer.select(next.page.id, next.a.id);
+    this.onSelection();
+    const index = s.pages.indexOf(next.page), view = this.viewer.views.get(next.page.id);
+    if (!view) { this.viewer.goTo(index); return; }
+    const b = annotBounds(next.a), p0 = toScreen(view.vp, b[0], b[1]), p1 = toScreen(view.vp, b[2], b[3]);
+    const pageRect = view.el.getBoundingClientRect(), host = this.viewer.scroller.getBoundingClientRect();
+    const top = pageRect.top + Math.min(p0[1], p1[1]), bottom = pageRect.top + Math.max(p0[1], p1[1]);
+    if (top < host.top + 20 || bottom > host.bottom - 60) this.viewer.scroller.scrollBy({ top: top - host.top - host.height / 3 });
   }
 
   /** What each shortcut does. The keys themselves live in the shortcuts list. */
@@ -1894,6 +2289,9 @@ export class App {
         return;
       case 'first-page': if (s) this.viewer.goTo(0); return;
       case 'last-page': if (s) this.viewer.goTo(s.pages.length - 1); return;
+      case 'go-to-page': if (s) { this.pageEditor.close(); this.pageInput.focus(); this.pageInput.select(); } return;
+      case 'view-back': if (s) this.viewer.back(); return;
+      case 'view-forward': if (s) this.viewer.forward(); return;
       case 'zoom-in': this.zoomBy(1.18); return;
       case 'zoom-out': this.zoomBy(0.85); return;
       case 'fit-page': if (s) this.viewer.setFit('page'); return;
@@ -2928,6 +3326,55 @@ export class App {
     if (!f) return;
     s.pendingOptions.metadata = { title: String(f.title), author: String(f.author), subject: String(f.subject), keywords: String(f.keywords) };
     s.markDirty();
+  }
+
+  /**
+   * Flattens just these objects: each is drawn into its page when the file is saved, and from now
+   * on cannot be chosen or moved. One undo step brings them all back.
+   */
+  flattenObjects(groups: { page: PageRef; annots: Annot[] }[]) {
+    const s = this.session;
+    if (!s) return 0;
+    const changes = groups.flatMap(g => g.annots.filter(canFlatten).map(before => ({ page: g.page, before, after: { ...before, flat: true } as Annot })));
+    if (!changes.length) { toast('Links, form fields, pinned files and redaction marks cannot be flattened this way.', 'info'); return 0; }
+    s.replaceAcross(changes, changes.length > 1 ? `Flatten ${changes.length} objects` : 'Flatten');
+    this.viewer.select(null);
+    this.onSelection();
+    toast(`${changes.length === 1 ? 'Flattened. It becomes' : `${changes.length} objects flattened. They become`} part of the page when you save. Ctrl+Z undoes it.`, 'ok', 5000);
+    return changes.length;
+  }
+
+  /** Flatten by type, such as only ink or only arrows, on this page or on every page. */
+  async flattenSomeDialog() {
+    const s = this.session;
+    if (!s) return;
+    // Annotations already in the file are only read for pages that were shown, so read them all first.
+    if (s.pages.some(p => !p.ghostsLoaded && p.source)) {
+      await this.withProgress('Reading the annotations', async p => {
+        for (let i = 0; i < s.pages.length; i++) {
+          if (p.cancelled()) return;
+          const page = s.pages[i];
+          if (page.ghostsLoaded || !page.source) continue;
+          try { const pdfPage = await s.pdfPage(page); if (pdfPage) await loadGhosts(s, page, pdfPage); } catch { /* A damaged page is skipped. */ }
+          if (i % 10 === 0) p.set(i / s.pages.length, `Page ${i + 1} of ${s.pages.length}`);
+        }
+      });
+    }
+    if (this.session !== s) return;
+    const current = s.pages[this.viewer.current] ?? s.pages[0];
+    const count = (kinds: readonly Kind[], all: boolean) =>
+      (all ? s.pages : [current]).reduce((n, p) => n + p.annots.filter(a => canFlatten(a) && kinds.includes(a.kind)).length, 0);
+    const f = await formDialog('Flatten some objects', [
+      { key: 'scope', label: 'Where', type: 'select', value: 'page', options: [{ value: 'page', label: `This page (page ${s.pages.indexOf(current) + 1})` }, { value: 'all', label: 'Every page' }] },
+      ...FLATTEN_GROUPS.map(g => ({ key: g.key, label: `${g.label}: ${count(g.kinds, false)} on this page, ${count(g.kinds, true)} in all`, type: 'check' as const, value: false })),
+    ], 'Flatten', 'Flattened objects are drawn into the page when you save, so they can no longer be moved, changed or deleted. Everything else stays editable. Ctrl+Z undoes it before saving.');
+    if (!f || this.session !== s) return;
+    const kinds = new Set<Kind>(FLATTEN_GROUPS.filter(g => f[g.key]).flatMap(g => [...g.kinds]));
+    if (!kinds.size) { toast('Tick at least one kind of object to flatten.', 'info'); return; }
+    const pages = f.scope === 'all' ? s.pages : [current];
+    const groups = pages.map(page => ({ page, annots: page.annots.filter(a => kinds.has(a.kind)) })).filter(g => g.annots.length);
+    if (!groups.length) { toast('Nothing of those kinds to flatten there.', 'info'); return; }
+    this.flattenObjects(groups);
   }
 
   async flatten(annots: boolean, forms: boolean) {

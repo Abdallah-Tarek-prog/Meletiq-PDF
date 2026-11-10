@@ -31,7 +31,7 @@ function blobId(b: Blob): string {
   return id;
 }
 
-interface StoredAsset { blob: string; original: string; asset: Omit<ImageAsset, 'blob' | 'original'> }
+interface StoredAsset { blob: string; original: string; asset: Omit<ImageAsset, 'blob' | 'original' | 'look'>; look?: { pdf: string; page: number } }
 type StoredAnnot = Omit<Annot, 'image'> & { image?: StoredAsset };
 type StoredPage = Omit<PageRef, 'annots'> & { annots: StoredAnnot[] };
 
@@ -98,9 +98,13 @@ export async function saveJournal(session: Session): Promise<void> {
       annots: p.annots.filter(a => !a.ghost).map(a => {
         const { image, ...rest } = a;
         if (!image) return rest;
-        const { blob, original, ...asset } = image;
-        return { ...rest, image: { blob: storeBlob(blob), original: storeBlob(original), asset } };
+        const { blob, original, look, ...asset } = image;
+        // A picture from another app keeps its original look only while it is unchanged.
+        const kept = look && look.of === blob ? { pdf: storeBlob(look.pdf), page: look.page } : undefined;
+        return { ...rest, image: { blob: storeBlob(blob), original: storeBlob(original), asset, look: kept } };
       }),
+      // Existing annotations flattened but not yet saved are flattened again when the file is re-read.
+      flatGhosts: p.annots.filter(a => a.ghost && a.flat && a.importedFrom).map(a => a.importedFrom!),
       ghostsLoaded: false,
     }));
     const attachments = session.attachments.map(a => ({ name: a.name, asset: storeBlob(a.blob) }));
@@ -154,7 +158,9 @@ export async function restoreAnnots(stored: StoredAnnot[]): Promise<Annot[]> {
     blobIds.set(original, a.image.original);
     written.add(a.image.blob);
     written.add(a.image.original);
-    out.push({ ...a, image: { ...a.image.asset, blob, original } });
+    const lookPdf = a.image.look ? await loadAsset(a.image.look.pdf) : undefined;
+    if (lookPdf) { blobIds.set(lookPdf, a.image.look!.pdf); written.add(a.image.look!.pdf); }
+    out.push({ ...a, image: { ...a.image.asset, blob, original, ...(lookPdf ? { look: { pdf: lookPdf, page: a.image.look!.page, of: blob } } : {}) } });
   }
   return out;
 }

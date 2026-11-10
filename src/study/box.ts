@@ -3,6 +3,7 @@
 // you saw is what you get: any font, any language, both reading directions. If that print ever fails,
 // a sharp picture is saved instead, so an edit is never lost.
 
+import { visibleLines } from '../core/geometry';
 import { FONT_CSS, type Annot } from '../core/model';
 import { canPrintToPdf, printToPdf } from '../features/office';
 import { fontCss, fontFaceCss } from './fonts';
@@ -27,7 +28,8 @@ async function innerHtml(a: Annot): Promise<string> {
   if (a.markdown) {
     return `<div class="md-box" dir="auto" style="${esc(themeVars(themeById(a.mdTheme), a.fontSize))}">${await markdownToHtml(a.text ?? '')}</div>`;
   }
-  return `<div class="annot-text" dir="auto" style="${esc(textStyle(a))}">${esc(a.text ?? '')}</div>`;
+  // Cut to the lines that fit, ending in "…", exactly as the box shows on screen.
+  return `<div class="annot-text clamped" dir="auto" style="${esc(`${textStyle(a)};-webkit-line-clamp:${visibleLines(a)}`)}">${esc(a.text ?? '')}</div>`;
 }
 
 /** Which fonts a box needs, for ones the user added from a file. */

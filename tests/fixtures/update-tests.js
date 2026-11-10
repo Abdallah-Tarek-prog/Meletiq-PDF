@@ -317,16 +317,14 @@ await test('Page editor: full screen, tick pages, rotate, insert new paper, drag
   [...document.querySelectorAll('.dialog-foot .btn')].find(b => b.textContent === 'Insert').click();
   await p;
   eq(s.pages.length, n + 2, 'two pages inserted');
-  // Move the first page to the end by dragging.
+  // Move the first page to the end. Dragging with the mouse is covered in new-features-tests.js;
+  // Ctrl+End does the same move from the keyboard.
   const first = s.pages[0];
   app.panels.thumbs.selected.clear();
   app.panels.thumbs.selected.add(first.id);
-  const drag = new DataTransfer();
-  document.querySelector('.pe-cell').dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: drag }));
-  const sc = document.querySelector('.pe-scroll').getBoundingClientRect();
-  document.querySelector('.pe-scroll').dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: sc.right - 30, clientY: sc.bottom - 30, dataTransfer: drag }));
-  document.querySelector('.pe-scroll').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientX: sc.right - 30, clientY: sc.bottom - 30, dataTransfer: drag }));
-  ok(s.pages.indexOf(first) > 0, `the first page moved to position ${s.pages.indexOf(first) + 1}`);
+  document.querySelector('.pe-scroll').focus();
+  key('End', { key: 'End', ctrlKey: true }, document.querySelector('.pe-scroll'));
+  ok(s.pages.indexOf(first) === s.pages.length - 1, `the first page moved to position ${s.pages.indexOf(first) + 1}`);
   key('Escape', { key: 'Escape' }, document.querySelector('.pe-scroll'));
   ok(!app.pageEditor.isOpen, 'Escape closes it');
   saveSettingsSidebar();

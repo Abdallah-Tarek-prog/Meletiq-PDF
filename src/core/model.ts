@@ -26,6 +26,11 @@ export interface ImageAsset {
   style: string;
   keepPhotos: boolean;
   analysis?: Analysis;
+  /**
+   * The exact look of a picture another PDF app placed (often as a stamp), as a one-page PDF. Saving
+   * places it as it was, at full quality, while blob is still the picture it was taken from.
+   */
+  look?: { pdf: Blob; page: number; of: Blob };
 }
 
 export interface Annot {
@@ -72,6 +77,19 @@ export interface Annot {
   angle?: number;
   /** Drawn into the page itself on save instead of staying a movable annotation. */
   burn?: boolean;
+  /**
+   * Flattened by the user: it is merged into the page when the file is saved, and from now on it
+   * can no longer be chosen or moved. Undo brings it back.
+   */
+  flat?: boolean;
+  /** The bend of a curved line or arrow, in PDF points. A straight line has none. */
+  bend?: [number, number];
+  /** Which ends carry an arrowhead. Arrows have one at the end unless this says otherwise. */
+  heads?: 'none' | 'start' | 'end' | 'both';
+  /** A polyline drawn as a smooth curve through its points, such as the control arrow. */
+  smooth?: boolean;
+  /** Dashed or dotted outline. Solid when unset. */
+  dash?: 'dash' | 'dot';
   field?: { type: 'text' | 'check' | 'radio' | 'dropdown' | 'list' | 'signature'; name: string; options?: string[]; /** What was filled in, before the form is saved. */ value?: string | boolean | string[] };
   /** Comment thread. */
   replies?: Reply[];
@@ -100,12 +118,17 @@ export interface PageRef {
   removed: string[];
   sized: boolean;          // False until the real size is known (first page size is assumed).
   ghostsLoaded?: boolean;  // Existing annotations have been read from the file.
+  /** Existing annotations to mark flattened once read, after recovering unsaved work. */
+  flatGhosts?: string[];
   rev?: number;            // Goes up when annotations change, so thumbnails know to redraw.
 }
 
 export interface Bookmark { id: string; pageId: string; title: string }
 
 export interface SaveAnnot extends Omit<Annot, 'image'> {
+  /** The original look of a picture from another PDF app, placed as it is: a PDF and its page. */
+  lookPdf?: ArrayBuffer;
+  lookPage?: number;
   imageBytes?: ArrayBuffer;
   imageType?: 'png' | 'jpg';
   attachmentBytes?: ArrayBuffer;
@@ -131,6 +154,8 @@ export interface SavePage {
   removed: string[];
   /** Invisible words from OCR, so scanned pages become searchable. */
   hiddenText?: { x: number; y: number; w: number; h: number; text: string }[];
+  /** Existing annotations, in pdf.js id form, to draw into the page and then remove. */
+  flatten?: string[];
 }
 
 export interface BuildOptions {

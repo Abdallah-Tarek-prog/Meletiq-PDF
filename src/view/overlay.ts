@@ -1,6 +1,6 @@
 // Draws annotations over the page as SVG, in PDF coordinates.
 
-import { annotBounds, measureLabel, segsToSvg, shapeOf } from '../core/geometry';
+import { annotBounds, bendHandle, dashPattern, measureLabel, segsToSvg, shapeOf, visibleLines, type Seg } from '../core/geometry';
 import { FONT_CSS, toScreen, type Annot, type PageRef, type Viewport } from '../core/model';
 import { fontCss } from '../study/fonts';
 import { renderMarkdownInto } from '../study/markdown';
@@ -24,8 +24,11 @@ function localFrame(a: Annot): string {
   return `translate(${cx} ${cy}) rotate(${a.angle ?? 0}) translate(${-w / 2} ${h2 / 2}) scale(1 -1)`;
 }
 
+/** Lines, arrows and polylines: their arrowheads are filled with the line's own colour. */
+const isLineFamily = (a: Annot) => a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline';
+
 export function annotNode(a: Annot): SVGElement {
-  const g = s('g', { 'data-id': a.id, class: `annot k-${a.kind}${a.kind === 'highlight' || a.marker ? ' highlighter' : ''}${a.ghost ? ' ghost' : ''}${a.field ? ' own-field' : ''}`, opacity: a.ghost ? null : a.opacity });
+  const g = s('g', { 'data-id': a.id, class: `annot k-${a.kind}${a.kind === 'highlight' || a.marker ? ' highlighter' : ''}${a.ghost ? ' ghost' : ''}${a.field ? ' own-field' : ''}${a.flat ? ' flat' : ''}`, opacity: a.ghost ? null : a.opacity });
 
   if (a.ghost) {
     // The PDF engine still draws this one. All we need is something clickable.
@@ -74,16 +77,23 @@ export function annotNode(a: Annot): SVGElement {
     return g;
   }
   if (shape.fill.length) {
-    const colour = a.kind === 'note' ? a.color : a.kind === 'arrow' ? a.color : a.fill ?? null;
+    const colour = a.kind === 'note' || isLineFamily(a) ? a.color : a.fill ?? null;
     if (colour) g.append(s('path', { d: segsToSvg(shape.fill), fill: colour }));
   }
   if (shape.stroke.length) {
+    const dash = a.kind === 'note' ? [] : dashPattern(a.dash, a.width);
     g.append(s('path', {
       d: segsToSvg(shape.stroke), fill: 'none',
       stroke: a.kind === 'note' ? '#5f5a2a' : a.color,
       'stroke-width': a.kind === 'note' ? 0.75 : a.width,
       'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      'stroke-dasharray': dash.length ? dash.join(' ') : null,
     }));
+    // Pen strokes and lines take clicks along themselves only, through a band a little wider than
+    // the line, so the page's words under a circled passage or a long arrow stay selectable.
+    if ((isLineFamily(a) || a.kind === 'ink') && !a.ghost) {
+      g.append(s('path', { class: 'hit-band', d: segsToSvg(shape.stroke), fill: 'none', stroke: 'transparent', 'stroke-width': 12, 'vector-effect': 'non-scaling-stroke', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+    }
   }
 
   const [x0, y0, x1, y1] = a.rect;
@@ -132,9 +142,11 @@ export function annotNode(a: Annot): SVGElement {
     if (a.fill) frame.append(s('rect', { width: w, height: ht, fill: a.fill }));
     if (a.kind === 'callout') frame.append(s('rect', { width: w, height: ht, fill: 'none', stroke: a.color, 'stroke-width': Math.max(0.75, a.width) }));
     const fo = s('foreignObject', { width: w, height: ht });
+    // Text that does not fit ends in "…", so a box made too small shows that something is hidden.
     const div = h('div', {
-      class: 'annot-text', dir: 'auto',
+      class: 'annot-text clamped', dir: 'auto',
       style: {
+        webkitLineClamp: String(visibleLines(a)),
         fontSize: `${a.fontSize ?? 12}px`,
         color: a.textColor ?? a.color,
         fontWeight: a.bold ? '700' : '400',
@@ -162,13 +174,37 @@ export interface HandleInfo { fx: 0 | 0.5 | 1; fy: 0 | 0.5 | 1 }
 /** Lines, arrows and distances are changed by their two ends rather than a box. */
 export const hasEnds = (a: Annot) => (a.kind === 'line' || a.kind === 'arrow' || (a.kind === 'measure' && a.measureType === 'distance')) && a.pts?.length === 4;
 
+/** A shape's outline moved to screen pixels. */
+function screenPath(segs: Seg[], vp: Viewport): string {
+  return segsToSvg(segs.map(seg => {
+    if (seg[0] === 'Z') return seg;
+    const out: number[] = [];
+    for (let i = 1; i + 1 < seg.length; i += 2) out.push(...toScreen(vp, seg[i] as number, seg[i + 1] as number));
+    return [seg[0], ...out] as Seg;
+  }));
+}
+
+/** Lines and arrows can be bent by a handle in their middle; a distance cannot. */
+export const canBend = (a: Annot) => (a.kind === 'line' || a.kind === 'arrow') && a.pts?.length === 4;
+
 /** Selection frame and handles, in screen pixels, so their size does not change with zoom. */
 export function selectionNode(a: Annot, p: PageRef, vp: Viewport, handles = true): SVGElement {
   if (handles && hasEnds(a)) {
     const g = s('g', { class: 'selection' });
     const [x0, y0] = toScreen(vp, a.pts![0], a.pts![1]), [x1, y1] = toScreen(vp, a.pts![2], a.pts![3]);
-    g.append(s('line', { class: 'sel-frame', x1: x0, y1: y0, x2: x1, y2: y1 }));
+    if (a.bend && canBend(a)) g.append(s('path', { class: 'sel-frame', fill: 'none', d: screenPath(shapeOf({ ...a, heads: 'none' }).stroke, vp) }));
+    else g.append(s('line', { class: 'sel-frame', x1: x0, y1: y0, x2: x1, y2: y1 }));
     [[x0, y0], [x1, y1]].forEach(([x, y], end) => g.append(s('circle', { class: 'sel-handle sel-end', cx: x, cy: y, r: 5.5, 'data-end': end, style: 'cursor:move' })));
+    if (canBend(a)) {
+      // Drag the middle to bend the line into a curve; double-click it to make it straight again.
+      const [bx, by] = toScreen(vp, ...bendHandle(a));
+      const tip = a.bend ? 'Drag to change the curve. Double-click to straighten.' : 'Drag to bend into a curve';
+      const handle = s('rect', { class: 'sel-handle sel-bend', x: bx - 5, y: by - 5, width: 10, height: 10, rx: 1.5, transform: `rotate(45 ${bx} ${by})`, 'data-bend': 1, style: 'cursor:grab' });
+      const title = s('title');
+      title.textContent = tip;
+      handle.append(title);
+      g.append(handle);
+    }
     return g;
   }
   const b = annotBounds(a);
@@ -186,6 +222,13 @@ export function selectionNode(a: Annot, p: PageRef, vp: Viewport, handles = true
         class: 'sel-handle', x: hx - size / 2, y: hy - size / 2, width: size, height: size, rx: 2,
         'data-fx': fx, 'data-fy': fy, style: `cursor:${cur}-resize`,
       }));
+    }
+  }
+  // Each point of a polyline or control arrow can be dragged on its own.
+  if (handles && a.kind === 'polyline' && a.pts && a.pts.length >= 4) {
+    for (let i = 0; i + 1 < a.pts.length; i += 2) {
+      const [x, y] = toScreen(vp, a.pts[i], a.pts[i + 1]);
+      g.append(s('circle', { class: 'sel-handle sel-point', cx: x, cy: y, r: 4.5, 'data-pt': i / 2, style: 'cursor:move' }));
     }
   }
   void p;

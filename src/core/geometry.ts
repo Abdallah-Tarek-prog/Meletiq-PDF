@@ -87,6 +87,153 @@ export function arrowHead(x0: number, y0: number, x1: number, y1: number, size: 
   ];
 }
 
+/** Size of an arrowhead for a given stroke width, shared by drawing, bounds and saving. */
+export const headSize = (width: number) => 8 + width * 2.2;
+
+/** A curve from one point to another, bent towards a third, as PDF's cubic form. */
+export function bentPath(x0: number, y0: number, cx: number, cy: number, x1: number, y1: number): Seg[] {
+  return [['M', x0, y0], ['C', x0 + (2 / 3) * (cx - x0), y0 + (2 / 3) * (cy - y0), x1 + (2 / 3) * (cx - x1), y1 + (2 / 3) * (cy - y1), x1, y1]];
+}
+
+/** A smooth curve passing through every point (Catmull-Rom), as cubic pieces. */
+export function throughPath(p: number[]): Seg[] {
+  const n = p.length / 2;
+  if (n < 3) return polyPath(p, false);
+  const at = (i: number): [number, number] => { const k = Math.max(0, Math.min(n - 1, i)); return [p[k * 2], p[k * 2 + 1]]; };
+  const out: Seg[] = [['M', p[0], p[1]]];
+  for (let i = 0; i < n - 1; i++) {
+    const [ax, ay] = at(i - 1), [bx, by] = at(i), [cx, cy] = at(i + 1), [dx, dy] = at(i + 2);
+    out.push(['C', bx + (cx - ax) / 6, by + (cy - ay) / 6, cx - (dx - bx) / 6, cy - (dy - by) / 6, cx, cy]);
+  }
+  return out;
+}
+
+/** Where a new curve bends: a quarter of its length to one side of the middle. */
+export function defaultBend(x0: number, y0: number, x1: number, y1: number): [number, number] {
+  return [(x0 + x1) / 2 - (y1 - y0) * 0.25, (y0 + y1) / 2 + (x1 - x0) * 0.25];
+}
+
+/** The point halfway along a line or curve, where its bend handle sits. */
+export function bendHandle(a: Pick<Annot, 'pts' | 'bend'>): [number, number] {
+  const p = a.pts ?? [0, 0, 0, 0];
+  const c = a.bend ?? [(p[0] + p[2]) / 2, (p[1] + p[3]) / 2];
+  return [0.25 * p[0] + 0.5 * c[0] + 0.25 * p[2], 0.25 * p[1] + 0.5 * c[1] + 0.25 * p[3]];
+}
+
+/** The bend that puts the halfway point of a curve exactly at (x, y). */
+export function bendThrough(a: Pick<Annot, 'pts'>, x: number, y: number): [number, number] {
+  const p = a.pts ?? [0, 0, 0, 0];
+  return [2 * x - (p[0] + p[2]) / 2, 2 * y - (p[1] + p[3]) / 2];
+}
+
+/**
+ * Points along a curve, 16 steps per curved piece, rounded to a thousandth of a point. Curves are
+ * saved this way as a polyline other PDF apps can read.
+ */
+export function sampleCurve(segs: Seg[]): number[] {
+  const out: number[] = [];
+  let x = 0, y = 0;
+  for (const s of segs) {
+    if (s[0] === 'M' || s[0] === 'L') { x = s[1]; y = s[2]; out.push(x, y); }
+    else if (s[0] === 'C') {
+      for (let i = 1; i <= 16; i++) {
+        const t = i / 16, u = 1 - t;
+        out.push(u * u * u * x + 3 * u * u * t * s[1] + 3 * u * t * t * s[3] + t * t * t * s[5],
+          u * u * u * y + 3 * u * u * t * s[2] + 3 * u * t * t * s[4] + t * t * t * s[6]);
+      }
+      x = s[5]; y = s[6];
+    }
+  }
+  return out.map(n => Math.round(n * 1000) / 1000);
+}
+
+/**
+ * Recognises a curve this app saved as sample points, so it opens again as the curve it was: a
+ * bent line with its bend, or a control arrow with its own few points. Anything else, including
+ * polylines from other apps, is left as it is.
+ */
+export function curveFromSamples(v: number[]): { bend: [number, number] } | { points: number[] } | null {
+  const n = v.length / 2;
+  if (n < 17 || (n - 1) % 16 !== 0) return null;
+  const same = (segs: Seg[]) => {
+    const s = sampleCurve(segs);
+    return s.length === v.length && s.every((x, i) => Math.abs(x - v[i]) < 0.02);
+  };
+  if (n === 17) {
+    const bend: [number, number] = [2 * v[16] - (v[0] + v[32]) / 2, 2 * v[17] - (v[1] + v[33]) / 2];
+    if (same(bentPath(v[0], v[1], bend[0], bend[1], v[32], v[33]))) return { bend };
+    return null;
+  }
+  const points: number[] = [];
+  for (let i = 0; i < n; i += 16) points.push(v[i * 2], v[i * 2 + 1]);
+  return same(throughPath(points)) ? { points } : null;
+}
+
+/** Which ends of a line, arrow or polyline carry a head. */
+export function headsOf(a: Pick<Annot, 'kind' | 'heads'>): { start: boolean; end: boolean } {
+  const h = a.heads ?? (a.kind === 'arrow' ? 'end' : 'none');
+  return { start: h === 'start' || h === 'both', end: h === 'end' || h === 'both' };
+}
+
+/** The outline of a line, arrow or polyline, straight or curved, with its arrowheads as fill. */
+function lineShape(a: Annot): Shape {
+  const p = a.pts ?? [];
+  if (p.length < 4) return { fill: [], stroke: [] };
+  let stroke: Seg[];
+  if (a.kind !== 'polyline' && a.bend && p.length === 4) stroke = bentPath(p[0], p[1], a.bend[0], a.bend[1], p[2], p[3]);
+  else if (a.smooth && p.length >= 6) stroke = throughPath(p);
+  else stroke = polyPath(p, false);
+  const heads = headsOf(a);
+  const fill: Seg[] = [];
+  if (heads.start || heads.end) {
+    const size = headSize(a.width);
+    // Each head points along the curve where it ends, which is the direction from the last control point.
+    const first = stroke[1], last = stroke[stroke.length - 1];
+    const from = (s: Seg | undefined, fallback: number[]): [number, number] =>
+      s?.[0] === 'C' ? [s[3], s[4]] : s?.[0] === 'L' || s?.[0] === 'M' ? [s[1], s[2]] : [fallback[0], fallback[1]];
+    const n = p.length;
+    if (heads.end) {
+      const before = last?.[0] === 'C' ? from(last, p) : [p[n - 4], p[n - 3]];
+      fill.push(...arrowHead(before[0], before[1], p[n - 2], p[n - 1], size));
+    }
+    if (heads.start) {
+      const after = first?.[0] === 'C' ? [first[1], first[2]] : [p[2], p[3]];
+      fill.push(...arrowHead(after[0], after[1], p[0], p[1], size));
+    }
+  }
+  return { fill, stroke };
+}
+
+/**
+ * How many lines of text fit in a text box: its height less 4 points of padding at top and bottom,
+ * at a line height of 1.2. Text past this is cut and ends in "…", on screen and in the saved file.
+ */
+export function visibleLines(a: Pick<Annot, 'rect' | 'fontSize'>): number {
+  const size = a.fontSize ?? 12;
+  return Math.max(1, Math.floor((a.rect[3] - a.rect[1] - 8 + 0.01) / (size * 1.2)));
+}
+
+/** Cuts a list of laid-out lines to what fits, ending the last kept line with "…" when text was cut. */
+export function clampLines(lines: string[], max: number, fits: (line: string) => boolean, mark = '…'): string[] {
+  // Blank lines at the very end do not count as hidden text.
+  let end = lines.length;
+  while (end > max && !lines[end - 1].trim()) end--;
+  if (end <= max) return lines.slice(0, end);
+  const kept = lines.slice(0, max);
+  let last = kept[max - 1].replace(/\s+$/, '');
+  while (last && !fits(`${last}${mark}`)) last = last.slice(0, -1).replace(/\s+$/, '');
+  kept[max - 1] = `${last}${mark}`;
+  return kept;
+}
+
+/** A dash pattern for a stroke of this width, as on/off lengths. Empty means solid. */
+export function dashPattern(dash: Annot['dash'], width: number): number[] {
+  const w = Math.max(0.5, width);
+  if (dash === 'dash') return [Math.max(3, w * 3.2), Math.max(2.5, w * 2.2)];
+  if (dash === 'dot') return [0.001, Math.max(2.2, w * 2.4)];
+  return [];
+}
+
 export function cloudPath(pts: number[]): Seg[] {
   if (pts.length < 6) return polyPath(pts, true);
   const out: Seg[] = [];
@@ -162,20 +309,13 @@ export function shapeOf(a: Annot): Shape {
       const p = ellipsePath(r);
       return { fill: p, stroke: p };
     }
-    case 'line': return { fill: [], stroke: polyPath(a.pts ?? [], false) };
-    case 'arrow': {
-      const p = a.pts ?? [];
-      if (p.length < 4) return { fill: [], stroke: [] };
-      return {
-        fill: arrowHead(p[0], p[1], p[2], p[3], 8 + a.width * 2.2),
-        stroke: polyPath(p, false),
-      };
-    }
+    case 'line':
+    case 'arrow':
+    case 'polyline': return lineShape(a);
     case 'polygon': {
       const p = polyPath(a.pts ?? [], true);
       return { fill: p, stroke: p };
     }
-    case 'polyline': return { fill: [], stroke: polyPath(a.pts ?? [], false) };
     case 'cloud': {
       const p = cloudPath(a.pts ?? []);
       return { fill: p, stroke: p };
@@ -257,13 +397,19 @@ export function rotatedCorners(a: Pick<Annot, 'rect' | 'angle'>): number[] {
 
 export function annotBounds(a: Annot): [number, number, number, number] {
   let pad = 0;
-  if (a.kind === 'ink' || a.kind === 'line' || a.kind === 'polyline' || a.kind === 'polygon') pad = Math.max(a.width, 1);
-  else if (a.kind === 'arrow') pad = 8 + a.width * 2.2;
+  const headed = (a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline') && (() => { const h = headsOf(a); return h.start || h.end; })();
+  if (headed) pad = headSize(a.width);
+  else if (a.kind === 'ink' || a.kind === 'line' || a.kind === 'polyline' || a.kind === 'polygon') pad = Math.max(a.width, 1);
   else if (a.kind === 'cloud') pad = 8;
   else if (a.kind === 'measure') pad = Math.max(a.width, 1) + 14;
   else if (a.kind === 'rect' || a.kind === 'ellipse' || a.kind === 'callout' || a.kind === 'stamp') pad = a.width / 2 + 0.5;
   const pts: number[] = rotatedCorners(a);
   if (a.pts && a.kind === 'callout') pts.push(...a.pts);
+  // A curve stays inside the triangle of its ends and its bend, and a smooth line bulges a little past its points.
+  if (a.bend && (a.kind === 'line' || a.kind === 'arrow')) pts.push(a.bend[0], a.bend[1]);
+  if (a.smooth && a.pts && a.pts.length >= 6) {
+    for (const s of throughPath(a.pts)) if (s[0] === 'C') pts.push(s[1], s[2], s[3], s[4]);
+  }
   const b = pointsBounds(pts);
   return [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad];
 }
@@ -280,6 +426,7 @@ export function remapAnnot(a: Annot, from: number[], to: number[]): Annot {
   if (a.quads) out.quads = a.quads.map(mapList);
   if (a.paths) out.paths = a.paths.map(mapList);
   if (a.pts) out.pts = mapList(a.pts);
+  if (a.bend) out.bend = [mx(a.bend[0]), my(a.bend[1])];
   return out;
 }
 
@@ -329,5 +476,6 @@ export function transformAnnot(a: Annot, map: (x: number, y: number) => number[]
   if (a.quads) out.quads = a.quads.map(flat);
   if (a.paths) out.paths = a.paths.map(flat);
   if (a.pts) out.pts = flat(a.pts);
+  if (a.bend) out.bend = map(a.bend[0], a.bend[1]) as [number, number];
   return out;
 }

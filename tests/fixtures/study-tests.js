@@ -259,7 +259,8 @@ await test('Dictionary: the pop-up shows sounds, Arabic, meanings and publisher 
   ok(A.ONLINE_SOURCES.find(s => s.id === 'longman').url('take off').endsWith('/take-off'), 'phrases become page addresses');
 });
 
-await test('Dictionary: with lookup on, selecting a word on the page opens it', async () => {
+// Since 2026-11-10 selecting alone never opens the dictionary; the selection bar's Look up does.
+await test('Dictionary: with lookup on, selecting a word does not open it; Look up on the selection bar does', async () => {
   await closeAll();
   const s = await app.openPdfBlob(await fx('normal.pdf'), 'normal.pdf');
   await settle();
@@ -275,6 +276,9 @@ await test('Dictionary: with lookup on, selecting a word on the page opens it', 
   getSelection().removeAllRanges();
   getSelection().addRange(range);
   app.viewer.scroller.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+  await wait(300);
+  ok(!document.querySelector('.dict-pop'), 'selecting alone opened the dictionary');
+  app.study.lookupSelection();
   const pop = await until(() => document.querySelector('.dict-pop .dict-word'), 6000, 'the pop-up');
   app.study.toggleLookup(false);
   getSelection().removeAllRanges();

@@ -18,7 +18,8 @@ export function exportXfdf(session: Session): string {
   session.pages.forEach((page, index) => {
     for (const a of page.annots) {
       const tag = TAG[a.kind];
-      if (!tag) continue;
+      // Flattened ones become part of the page, so they are not notes any more.
+      if (!tag || a.flat) continue;
       const attrs: string[] = [
         `page="${index}"`, `rect="${a.rect.map(n).join(',')}"`, `color="${a.color.toUpperCase()}"`, `opacity="${n(a.opacity)}"`,
         `width="${n(a.width)}"`, `name="${a.id}"`, `title="${esc(a.author ?? '')}"`,

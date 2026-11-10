@@ -9,6 +9,7 @@ import { followDest, loadGhosts } from '../view/widgets';
 import type { App } from '../app';
 import { clear, downloadBlob, h, icon, pickFiles, safe } from './dom';
 import { getSettings } from '../core/settings';
+import { attachAutocorrect } from '../study/autocorrect';
 
 export type PanelId = 'thumbs' | 'outline' | 'comments' | 'bookmarks' | 'search' | 'layers' | 'attachments';
 
@@ -477,7 +478,7 @@ class CommentsPanel implements Panel {
     const rows: HTMLElement[] = [];
     session.pages.forEach((page, i) => {
       for (const a of page.annots) {
-        if (a.burn || (a.kind === 'whiteout')) continue;
+        if (a.burn || a.flat || (a.kind === 'whiteout')) continue;
         rows.push(this.row(page, i, a));
         if (rows.length > 2000) return;
       }
@@ -521,6 +522,7 @@ class CommentsPanel implements Panel {
       this.app.session?.replaceAnnot(page, current, { ...rest, status: status.value as Annot['status'] }, 'Set review status');
     });
     const reply = h('input', { class: 'reply-input', placeholder: 'Reply…', 'aria-label': 'Reply', onclick: (e: Event) => e.stopPropagation() });
+    attachAutocorrect(reply);
     reply.addEventListener('keydown', e => {
       e.stopPropagation();
       if (e.key !== 'Enter' || !reply.value.trim()) return;

@@ -1,6 +1,7 @@
 // Draws text the built-in PDF font cannot encode (Arabic, Chinese, emoji) as a sharp picture.
 // Comes with no extra font files, so the app stays small.
 
+import { clampLines, visibleLines } from './geometry';
 import { FONT_CSS, type Annot } from './model';
 
 const SCALE = 3;
@@ -31,7 +32,9 @@ export async function rgbaLine(a: Annot): Promise<ArrayBuffer> {
   }
 
   const lead = size * 1.2;
-  lines.forEach((line, i) => {
+  // A box too small for its text shows the lines that fit, ending in "…", as on screen.
+  const shown = isStamp ? lines : clampLines(lines, visibleLines(a), t => ctx.measureText(t).width <= w - pad * 2);
+  shown.forEach((line, i) => {
     const rtl = RTL.test(line);
     ctx.direction = rtl ? 'rtl' : 'ltr';
     if (isStamp) {

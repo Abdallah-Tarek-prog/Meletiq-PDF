@@ -5,7 +5,7 @@ const KEY = 'pdfy.settings';
 export interface Settings {
   author: string;
   reopenAtLastPage: boolean;
-  /** Double-clicking or selecting a word opens the dictionary. */
+  /** Double-clicking a word opens the dictionary. Selecting text alone never does. */
   lookup: boolean;
   /** Look of new Markdown boxes. */
   mdTheme: string;
@@ -29,6 +29,10 @@ export interface Settings {
   wheelZooms: boolean;
   /** The last guide version shown, so the guide appears once after each update. */
   guideSeen: string;
+  /** Common typing slips are corrected as you type in text boxes, comments and notes. */
+  autocorrect: boolean;
+  /** The first letter of each sentence becomes a capital as you type. Needs autocorrect on. */
+  autoCapitalize: boolean;
 }
 
 export interface PenSettings {
@@ -51,6 +55,7 @@ export const DEFAULT_PEN: PenSettings = { drawWith: 'any', cursor: 'dot', smooth
 const DEFAULTS: Settings = {
   author: 'Meletiq PDF user', reopenAtLastPage: true, lookup: false, mdTheme: 'obsidian-light', ocrLang: 'eng', prefSet: '', onlineDict: true, dictTab: 'cambridge', dictDocked: false,
   pagesView: 'editor', editorThumb: 200, pen: DEFAULT_PEN, wheelZooms: false, guideSeen: '',
+  autocorrect: true, autoCapitalize: true,
 };
 
 // Read on every pointer move while drawing, so the parsed copy is kept until the stored text changes.

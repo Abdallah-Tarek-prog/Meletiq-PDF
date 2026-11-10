@@ -11,18 +11,20 @@ import {
 } from '@cantoo/pdf-lib';
 import * as fontkit from '@cantoo/fontkit';
 import { unzlibSync } from 'fflate';
-import { shapeOf, segsToPdf, measureLabel, calloutLeader, annotBounds } from '../core/geometry';
+import { shapeOf, segsToPdf, measureLabel, calloutLeader, annotBounds, clampLines, dashPattern, headsOf, sampleCurve, visibleLines } from '../core/geometry';
 import type { BuildOptions, FontFamily, SaveAnnot, SavePage } from '../core/model';
 
 export interface SourceInput { id: string; blob: Blob; password?: string; pages?: number }
 
 export interface BuildJob {
   id: number;
-  op: 'build' | 'inspect';
+  op: 'build' | 'inspect' | 'look';
   sources: SourceInput[];
   pages: SavePage[];
   options: BuildOptions;
   keepPassword?: string;
+  /** For 'look': which existing annotations on which page, in pdf.js id form such as "12R". */
+  look?: { pageIndex: number; ids: string[] };
 }
 
 export interface Inspection {
@@ -49,6 +51,8 @@ export interface BuildResult {
   inspection?: Inspection;
   /** The file had parts the save engine could not read, so the result needs a closer look. */
   suspect?: boolean;
+  /** For 'look': one PDF with a page per annotation's look, each page the size of its box. */
+  looks?: { pdf: Blob | null; pages: ({ index: number; w: number; h: number } | null)[] };
 }
 
 const SIGNATURE_HEX = 32768; // Matches the size the main app fills in.
@@ -63,6 +67,11 @@ scope.onmessage = async (e: MessageEvent<BuildJob>) => {
       scope.postMessage({ id: job.id, ok: true, inspection: await inspect(job.sources[0]) } satisfies BuildResult);
       return;
     }
+    if (job.op === 'look') {
+      scope.postMessage({ id: job.id, ok: true, looks: await looksOf(job.sources[0], job.look!) } satisfies BuildResult);
+      return;
+    }
+    lookCache = null; // Saving needs the memory.
     const report = (p: number) => scope.postMessage({ id: job.id, progress: p });
     // Some fonts cannot be cut down to just the letters used. That only shows at the very end of a
     // save, so try again with whole fonts, and finally with no embedded fonts at all.
@@ -127,6 +136,7 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
   const used = new Set<number>();
   const final: PDFPage[] = [];
   const removedSlots: Set<number>[] = [];
+  const flattenSlots: Set<number>[] = [];
   const rotations: number[] = [];
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
@@ -135,10 +145,12 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
       page = PDFPage.create(doc);
       page.setMediaBox(p.view[0], p.view[1], p.view[2] - p.view[0], p.view[3] - p.view[1]);
       removedSlots.push(new Set());
+      flattenSlots.push(new Set());
       rotations.push(p.absoluteRotate);
     } else if (p.source === baseId && !used.has(p.index)) {
       page = originals[p.index];
       removedSlots.push(annotationSlots(page, p.removed));
+      flattenSlots.push(annotationSlots(page, p.flatten ?? []));
       rotations.push(((page.getRotation().angle + p.rotate) % 360 + 360) % 360);
       used.add(p.index);
     } else {
@@ -152,6 +164,7 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
       // copyPages preserves annotation array order, but assigns new object references. Match the
       // original IDs to their array slots before copying, never to destination reference numbers.
       removedSlots.push(annotationSlots(original, p.removed));
+      flattenSlots.push(annotationSlots(original, p.flatten ?? []));
       rotations.push(((original.getRotation().angle + p.rotate) % 360 + 360) % 360);
       [page] = await doc.copyPages(from, [p.index]);
     }
@@ -168,7 +181,10 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
     const p = pages[i];
     const page = final[i];
     {
-      if (removedSlots[i].size) removeAnnots(page, removedSlots[i]);
+      // Existing annotations flattened one by one are drawn into the page before anything is removed.
+      const flattened = flattenChosen(doc, page, flattenSlots[i], warnings);
+      const gone = new Set([...removedSlots[i], ...flattened]);
+      if (gone.size) removeAnnots(page, gone);
       page.setRotation(degrees(rotations[i]));
       if (p.crop) page.setCropBox(p.crop[0], p.crop[1], p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]);
       for (const a of p.annots) {
@@ -568,18 +584,29 @@ async function buildAppearance(doc: PDFDocument, a: SaveAnnot, fonts: FontBox): 
   resources.set(N('ExtGState'), ctx.obj({ G0: gs } as never));
 
   const shape = shapeOf(a as never);
+  const lineFamily = a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline';
   const fillColour = a.kind === 'highlight' ? a.color
     : a.kind === 'redact' ? '#000000'
     : a.kind === 'note' ? a.color
-    : a.kind === 'arrow' ? a.color : a.fill ?? null;
+    : lineFamily ? a.color : a.fill ?? null;
 
   if (shape.fill.length && fillColour) ops += rgbOp(fillColour, 'rg') + segsToPdf(shape.fill) + 'f\n';
   if (shape.stroke.length && a.kind !== 'highlight' && (a.width > 0 || a.kind === 'note')) {
+    const dash = a.kind === 'note' ? [] : dashPattern(a.dash, a.width);
     ops += rgbOp(a.kind === 'note' ? '#5f5a2a' : a.color, 'RG') + `${num(a.kind === 'note' ? 0.75 : a.width)} w\n1 J 1 j\n`
-      + segsToPdf(shape.stroke) + 'S\n';
+      + (dash.length ? `[${dash.map(num).join(' ')}] 0 d\n` : '')
+      + segsToPdf(shape.stroke) + 'S\n' + (dash.length ? '[] 0 d\n' : '');
   }
 
-  if (a.kind === 'image' && a.imageBytes) {
+  // A picture from another PDF app goes back in with its own original look, at full quality.
+  if (a.kind === 'image' && a.lookPdf) {
+    const src = await PDFDocument.load(new Uint8Array(a.lookPdf));
+    const [form] = await doc.embedPages([src.getPage(a.lookPage ?? 0)]);
+    await form.embed();
+    resources.set(N('XObject'), ctx.obj({ Lk0: form.ref }));
+    const w = a.rect[2] - a.rect[0], h = a.rect[3] - a.rect[1];
+    ops += placeOps(a) + `${num(w / (form.width || 1))} 0 0 ${num(h / (form.height || 1))} 0 0 cm\n/Lk0 Do\nQ\n`;
+  } else if (a.kind === 'image' && a.imageBytes) {
     const img = a.imageType === 'jpg'
       ? await doc.embedJpg(new Uint8Array(a.imageBytes))
       : await doc.embedPng(new Uint8Array(a.imageBytes));
@@ -668,7 +695,9 @@ async function textOps(doc: PDFDocument, a: SaveAnnot, fonts: FontBox, resources
   const size = a.fontSize ?? 12;
   const lead = size * 1.2;
   const used = font;
-  const lines = wrapText(text, used, size, w - pad * 2);
+  // Lines that do not fit are cut, and the last one shown ends in "…", as the box shows on screen.
+  const mark = fontHasAll(used, '…') ? '…' : '...';
+  const lines = clampLines(wrapText(text, used, size, w - pad * 2), visibleLines(a as never), line => used.widthOfTextAtSize(line, size) <= w - pad * 2, mark);
   ops += `BT\n/F0 ${num(size)} Tf\n${rgbOp(a.textColor ?? a.color, 'rg')}`;
   lines.forEach((line, i) => {
     if (!line) return;
@@ -706,13 +735,16 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
     Group: a.kind === 'highlight' || a.marker ? { S: 'Transparency', Type: 'Group' } : undefined,
   } as never));
 
-  if (a.burn || options.flattenAnnots) {
+  if (a.burn || a.flat || options.flattenAnnots) {
     drawForm(page, form, 1, 0, 0, 1, 0, 0);
     return;
   }
 
+  // Curves have no shape of their own in PDF, so other apps get them as a polyline that follows the curve.
+  const curved = (a.kind === 'line' || a.kind === 'arrow') && !!a.bend || (a.kind === 'polyline' && !!a.smooth);
+  const subtype = curved ? 'PolyLine' : SUBTYPES[a.kind] ?? 'Square';
   const dict = ctx.obj({
-    Type: 'Annot', Subtype: SUBTYPES[a.kind] ?? 'Square',
+    Type: 'Annot', Subtype: subtype,
     Rect: ap.bbox, F: 4, CA: a.opacity,
     AP: { N: form },
   }) as PDFDict;
@@ -722,8 +754,13 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
   if (a.author) dict.set(N('T'), PDFHexString.fromText(a.author));
   const contents = a.contents ?? a.text;
   if (contents) dict.set(N('Contents'), PDFHexString.fromText(contents));
-  if (a.width) dict.set(N('BS'), ctx.obj({ W: a.width, S: 'S' }));
+  const dash = dashPattern(a.dash, a.width);
+  if (a.width) dict.set(N('BS'), ctx.obj(dash.length ? { W: a.width, S: 'D', D: dash } : { W: a.width, S: 'S' }));
   if (a.fill) dict.set(N('IC'), ctx.obj(hexRgb(a.fill)));
+  const endings = () => {
+    const h = headsOf(a as never);
+    return ctx.obj([N(h.start ? 'ClosedArrow' : 'None'), N(h.end ? 'ClosedArrow' : 'None')]);
+  };
 
   switch (a.kind) {
     case 'highlight': case 'underline': case 'strikeout': case 'squiggly':
@@ -733,11 +770,13 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
       if (a.marker) dict.set(N('IT'), N('FreehandHighlight'));
       break;
     case 'line': case 'arrow': case 'measure':
+      if (curved) { dict.set(N('Vertices'), ctx.obj(sampleCurve(shapeOf(a as never).stroke))); dict.set(N('LE'), endings()); break; }
       dict.set(N('L'), ctx.obj((a.pts ?? []).slice(0, 4)));
-      if (a.kind === 'arrow') dict.set(N('LE'), ctx.obj([N('None'), N('ClosedArrow')]));
+      if (a.kind !== 'measure' && (a.kind === 'arrow' || a.heads)) dict.set(N('LE'), endings());
       break;
     case 'polygon': case 'polyline': case 'cloud':
-      dict.set(N('Vertices'), ctx.obj(a.pts ?? []));
+      dict.set(N('Vertices'), ctx.obj(curved ? sampleCurve(shapeOf(a as never).stroke) : a.pts ?? []));
+      if (a.kind === 'polyline' && a.heads && a.heads !== 'none') dict.set(N('LE'), endings());
       if (a.kind === 'cloud') dict.set(N('BE'), ctx.obj({ S: 'C', I: 1 }));
       break;
     case 'text': case 'callout': {
@@ -915,6 +954,112 @@ async function addField(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
 function drawForm(page: PDFPage, form: PDFRef, a: number, b: number, c: number, d: number, e: number, f: number) {
   const name = page.node.newXObject('FX', form);
   page.pushOperators(pushGraphicsState(), concatTransformationMatrix(a, b, c, d, e, f), drawObject(name), popGraphicsState());
+}
+
+/**
+ * The look of existing annotations, as one small PDF with a page per annotation, each page exactly
+ * the size of its box. Used when a picture another app placed (often as a stamp) is moved, so it
+ * keeps its own appearance.
+ */
+async function looksOf(input: SourceInput, want: { pageIndex: number; ids: string[] }): Promise<NonNullable<BuildResult['looks']>> {
+  // Pages with stamps are usually read one after another, so the parsed file is kept until a save
+  // needs the memory or the engine stops when idle.
+  const key = `${input.id}|${input.blob.size}`;
+  if (lookCache?.key !== key) { lookCache = null; lookCache = { key, doc: await loadDoc(input) }; }
+  const doc = lookCache.doc;
+  const page = doc.getPage(want.pageIndex);
+  const arr = annotsOf(page);
+  const pages: NonNullable<BuildResult['looks']>['pages'] = [];
+  const scratch: number[] = [];
+  for (const id of want.ids) {
+    const slot = [...annotationSlots(page, [id])][0];
+    const dict = slot === undefined ? undefined : arr?.lookup(slot);
+    const placed = dict instanceof PDFDict ? placedAppearance(doc, dict) : null;
+    const rectObj = dict instanceof PDFDict ? dict.lookup(N('Rect')) : undefined;
+    if (!placed || !(rectObj instanceof PDFArray)) { pages.push(null); continue; }
+    const r = rectObj.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : 0));
+    const x0 = Math.min(r[0], r[2]), y0 = Math.min(r[1], r[3]), w = Math.abs(r[2] - r[0]), h = Math.abs(r[3] - r[1]);
+    if (!(w > 0.5 && h > 0.5)) { pages.push(null); continue; }
+    // A scratch page in the same file holds just this look; only those pages are copied out.
+    const sheet = doc.addPage([w, h]);
+    const [a, b, c, d, e, f] = placed.m;
+    drawForm(sheet, placed.form, a, b, c, d, e - x0, f - y0);
+    pages.push({ index: scratch.length, w, h });
+    scratch.push(doc.getPageCount() - 1);
+  }
+  if (!scratch.length) return { pdf: null, pages };
+  try {
+    const out = await PDFDocument.create();
+    for (const copy of await out.copyPages(doc, scratch)) out.addPage(copy);
+    const bytes = await out.save();
+    return { pdf: new Blob([bytes as BlobPart], { type: 'application/pdf' }), pages };
+  } finally {
+    for (let i = scratch.length - 1; i >= 0; i--) doc.removePage(scratch[i]);
+  }
+}
+
+let lookCache: { key: string; doc: PDFDocument } | null = null;
+
+/** An annotation's look and where it goes on the page, or null when it cannot be drawn safely. */
+function placedAppearance(doc: PDFDocument, dict: PDFDict): { form: PDFRef; m: [number, number, number, number, number, number] } | null {
+  const ap = dict.lookup(N('AP'));
+  let normal = ap instanceof PDFDict ? ap.get(N('N')) : undefined;
+  const resolved = normal ? doc.context.lookup(normal) : undefined;
+  if (resolved instanceof PDFDict && !(resolved instanceof PDFStream)) {
+    const state = dict.lookup(N('AS'));
+    normal = state instanceof PDFName ? resolved.get(state) : undefined;
+  }
+  const stream = normal ? doc.context.lookup(normal) : undefined;
+  const rectObj = dict.lookup(N('Rect'));
+  if (!(stream instanceof PDFStream) || !(normal instanceof PDFRef) || !(rectObj instanceof PDFArray)) return null;
+  const rect = rectObj.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : NaN));
+  const bb = stream.dict.lookup(N('BBox'));
+  if (!(bb instanceof PDFArray)) return null;
+  const box = bb.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : NaN));
+  const mx = stream.dict.lookup(N('Matrix'));
+  const m = mx instanceof PDFArray ? mx.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : NaN)) : [1, 0, 0, 1, 0, 0];
+  if (rect.length !== 4 || box.length !== 4 || m.length !== 6 || ![...rect, ...box, ...m].every(Number.isFinite)) return null;
+  const xs: number[] = [], ys: number[] = [];
+  for (const [x, y] of [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]]) {
+    xs.push(m[0] * x + m[2] * y + m[4]); ys.push(m[1] * x + m[3] * y + m[5]);
+  }
+  const tx0 = Math.min(...xs), tx1 = Math.max(...xs), ty0 = Math.min(...ys), ty1 = Math.max(...ys);
+  const rx0 = Math.min(rect[0], rect[2]), rx1 = Math.max(rect[0], rect[2]);
+  const ry0 = Math.min(rect[1], rect[3]), ry1 = Math.max(rect[1], rect[3]);
+  if (tx0 === tx1 || ty0 === ty1 || rx0 === rx1 || ry0 === ry1) return null;
+  const sx = (rx1 - rx0) / (tx1 - tx0), sy = (ry1 - ry0) / (ty1 - ty0);
+  return { form: normal, m: [sx, 0, 0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy] };
+}
+
+const refKey = (r: PDFRef) => `${r.objectNumber} ${r.generationNumber}`;
+
+/**
+ * Draws the chosen existing annotations into the page, bottom one first so they stack as before.
+ * Returns the slots to remove: those annotations and their pop-up notes.
+ */
+function flattenChosen(doc: PDFDocument, page: PDFPage, slots: Set<number>, warnings: string[]): Set<number> {
+  const remove = new Set<number>();
+  const arr = annotsOf(page);
+  if (!arr || !slots.size) return remove;
+  const popups = new Set<string>();
+  let kept = 0;
+  for (let i = 0; i < arr.size(); i++) {
+    if (!slots.has(i)) continue;
+    const dict = arr.lookup(i);
+    if (!(dict instanceof PDFDict)) continue;
+    const placed = placedAppearance(doc, dict);
+    if (!placed) { kept++; continue; }
+    drawForm(page, placed.form, ...placed.m);
+    remove.add(i);
+    const popup = dict.get(N('Popup'));
+    if (popup instanceof PDFRef) popups.add(refKey(popup));
+  }
+  for (let i = 0; i < arr.size(); i++) {
+    const v = arr.get(i);
+    if (v instanceof PDFRef && popups.has(refKey(v))) remove.add(i);
+  }
+  if (kept) warnings.push(`${kept} flattened annotation${kept === 1 ? ' was' : 's were'} kept editable because an appearance could not be drawn safely.`);
+  return remove;
 }
 
 /** Draws every annotation's appearance into the page, then removes the annotation. */

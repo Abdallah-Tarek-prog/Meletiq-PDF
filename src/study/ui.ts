@@ -56,7 +56,6 @@ A paragraph with **bold**, *italic*, ==highlighted== words and \`code\`.
 
 export class Study {
   lookupOn = getSettings().lookup;
-  private selAtDown = '';
   private readToken = 0;
 
   constructor(private host: StudyHost) {
@@ -64,9 +63,8 @@ export class Study {
   }
 
   watchViewer(viewer: Viewer) {
-    // Only a selection made by this click counts, not one left over from before.
-    viewer.scroller.addEventListener('pointerdown', () => { this.selAtDown = window.getSelection()?.toString().trim() ?? ''; }, true);
-    viewer.scroller.addEventListener('pointerup', () => setTimeout(() => this.afterSelect(), 0));
+    // Selecting text never opens the dictionary by itself; only a double-click with Word lookup on,
+    // or the Look up button and key, do.
     viewer.scroller.addEventListener('dblclick', e => safe(() => this.lookupAt(e), 'Looking up')());
     viewer.scroller.addEventListener('scroll', () => closeDictionary(), { passive: true });
   }
@@ -92,8 +90,12 @@ export class Study {
     if (!this.lookupOn || t !== 'hand') return;
     const target = e.target as Element;
     if (target.closest('[data-id], .sel-handle, .read-layer, .inline-editor, input, textarea, select')) return;
-    // Native selection already picked the word; that look-up happens when the click ends.
-    if (this.selectedText()) return;
+    // The double-click itself selected the word: look that up. A long selection is left alone.
+    const picked = this.selectedText();
+    if (picked) {
+      if (picked.length <= 60 && picked.split(/\s+/).length <= 5) this.lookupSelection();
+      return;
+    }
     const pageEl = target.closest('.page') as HTMLElement | null;
     const v = pageEl ? this.host.viewer.views.get(pageEl.dataset.pageId!) : null;
     if (!v) return;
@@ -104,14 +106,6 @@ export class Study {
     }
     const r = hit.range.getBoundingClientRect();
     void showDictionary(hit.word, { x: r.left, y: r.bottom, sentence: this.sentenceAround(hit.word, hit.span) });
-  }
-
-  /** With lookup on, choosing a word or short phrase is enough. Longer selections are left alone. */
-  private afterSelect() {
-    if (!this.lookupOn || this.host.tools.tool !== 'hand') return;
-    const text = this.selectedText();
-    if (!text || text === this.selAtDown || text.length > 60 || text.split(/\s+/).length > 5) return;
-    this.lookupSelection();
   }
 
   private selectedText(): string {

@@ -185,7 +185,7 @@ mark { background: #ffe066; color: #000; border-radius: 2px; padding: 0 1px; }
 .viewer[data-reading=sepia] .page { background: #f4ecd8; }
 
 /* The text layer sits over the page so text can be selected. It is invisible. */
-.textLayer { position: absolute; text-align: initial; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 0; color-scheme: only light; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.textLayer { position: absolute; text-align: initial; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal; word-spacing: normal; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; caret-color: CanvasText; z-index: 0; color-scheme: only light; --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
 .textLayer :is(span, br) { color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0% 0%; user-select: text; }
 .textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) { z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height)); --scale-x: 1; --rotate: 0deg; transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
 .textLayer .markedContent { display: contents; }
@@ -193,6 +193,9 @@ mark { background: #ffe066; color: #000; border-radius: 2px; padding: 0 1px; }
 .textLayer ::selection { background: rgb(26 86 219 / .3); color: transparent; }
 .textLayer br::selection { background: transparent; }
 .textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+/* While selecting, the end block covers the page so blank space does not make the selection jump. */
+.textLayer.selecting .endOfContent { top: 0; }
+.viewer[data-mode=hand] .textLayer.selecting .endOfContent { cursor: text; }
 
 .matches { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
 .match { position: absolute; background: rgb(255 212 0 / .45); border-radius: 2px; mix-blend-mode: multiply; }
@@ -206,7 +209,15 @@ mark { background: #ffe066; color: #000; border-radius: 2px; padding: 0 1px; }
 .viewer[data-mode=hand] .annot { pointer-events: bounding-box; cursor: move; }
 /* Text markup lets the page's words remain selectable with Pan. */
 .viewer[data-mode=hand] .annot:is(.k-highlight, .k-underline, .k-strikeout, .k-squiggly) { pointer-events: none; }
+/* Pen strokes and lines are chosen by clicking on them, not anywhere in the box around them. */
+.viewer[data-mode=hand] .annot:is(.k-ink, .k-line, .k-arrow, .k-polyline):not(.ghost):not(.flat) { pointer-events: none; }
+.viewer[data-mode=hand] .annot:is(.k-ink, .k-line, .k-arrow, .k-polyline):not(.ghost):not(.flat) > path { pointer-events: visiblePainted; }
+.viewer[data-mode=hand] .annot:not(.flat) > .hit-band { pointer-events: stroke; }
 .annot-text { width: 100%; height: 100%; padding: 4px; font-family: Arial, Helvetica, sans-serif; line-height: 1.2; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; }
+/* The line count comes from the box height, so text that does not fit ends in "…". */
+.annot-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; box-sizing: border-box; }
+/* Flattened objects become part of the page on save, so they can no longer be chosen. */
+.viewer .annot.flat, .viewer[data-mode=hand] .annot.flat { pointer-events: none !important; cursor: inherit; }
 .selection { pointer-events: none; }
 .sel-frame { fill: none; stroke: var(--accent); stroke-width: 1.25; stroke-dasharray: 4 3; }
 .sel-handle { fill: #fff; stroke: var(--accent); stroke-width: 1.5; pointer-events: all; }
@@ -743,12 +754,43 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   }
 }
 .document-workspace { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.document-workspace > .tabstrip { padding: 0; gap: 0; }
+.document-workspace > .tabstrip, .pane-col > .tabstrip { padding: 0; gap: 0; }
 .pane-tabbar { display: flex; align-items: center; align-self: stretch; gap: 4px; flex: 1; min-width: 0; padding: 3px 10px; }
-.document-panes { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.document-panes { position: relative; display: flex; flex: 1; min-height: 0; min-width: 0; }
+.pane-col { position: relative; display: flex; flex-direction: column; flex: 1 1 0px; min-width: 0; min-height: 0; }
+.pane-col[hidden] { display: none; }
 .document-pane { min-height: 0; }
+/* Two panes: the bar between them is dragged to share the space. */
+.split-stack .document-panes { flex-direction: column; }
+.pane-divider { position: relative; flex: 0 0 7px; z-index: 30; background: var(--chrome-2, var(--bg)); cursor: col-resize; touch-action: none; outline: none; }
+.pane-divider[hidden] { display: none; }
+.pane-divider::before { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 1px; background: var(--border); transition: background-color 90ms, box-shadow 90ms; }
+.pane-divider::after { content: ''; position: absolute; top: 50%; left: 1px; width: 5px; height: 36px; margin-top: -18px; border-radius: 3px; background: var(--chrome-muted, var(--muted)); opacity: .45; }
+.split-stack .pane-divider { cursor: row-resize; }
+.split-stack .pane-divider::before { top: 3px; bottom: auto; left: 0; right: 0; width: auto; height: 1px; }
+.split-stack .pane-divider::after { top: 1px; left: 50%; width: 36px; height: 5px; margin: 0 0 0 -18px; }
+.pane-divider:hover::before, .pane-divider.dragging::before, .pane-divider:focus-visible::before { background: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.pane-divider:hover::after, .pane-divider.dragging::after, .pane-divider:focus-visible::after { background: var(--accent); opacity: 1; }
+.resizing-panes, .resizing-panes * { cursor: col-resize !important; user-select: none; }
+.split-stack.resizing-panes, .split-stack.resizing-panes * { cursor: row-resize !important; }
+.split-stack .pane-col[data-pane="1"] { border-top: 0; }
+/* The second pane as a floating window over the first. */
+.pane-col.floating { position: absolute; z-index: 45; flex: none; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--canvas-bg); box-shadow: 0 12px 36px rgb(0 0 0 / .32), 0 2px 8px rgb(0 0 0 / .2); }
+.pane-col.floating > .tabstrip { cursor: move; }
+.pane-col.floating > .tabstrip :is(.doc-tab, button) { cursor: pointer; }
+.pane-col.floating.moving, .pane-col.floating.moving * { cursor: move !important; user-select: none; }
+.float-edge { display: none; position: absolute; z-index: 60; touch-action: none; }
+.pane-col.floating > .float-edge { display: block; }
+.float-edge.e-n, .float-edge.e-s { left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
+.float-edge.e-e, .float-edge.e-w { top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+.float-edge.e-n { top: -2px; } .float-edge.e-s { bottom: -2px; } .float-edge.e-e { right: -2px; } .float-edge.e-w { left: -2px; }
+.float-edge.e-ne, .float-edge.e-nw, .float-edge.e-se, .float-edge.e-sw { width: 14px; height: 14px; }
+.float-edge.e-ne { top: -2px; right: -2px; cursor: nesw-resize; } .float-edge.e-sw { bottom: -2px; left: -2px; cursor: nesw-resize; }
+.float-edge.e-nw { top: -2px; left: -2px; cursor: nwse-resize; } .float-edge.e-se { bottom: -2px; right: -2px; cursor: nwse-resize; }
+.float-edge.e-se::after { content: ''; position: absolute; right: 4px; bottom: 4px; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); opacity: .7; }
+.pane-col.floating.resizing, .pane-col.floating.resizing * { user-select: none; }
 .pane-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 16px; color: var(--muted); text-align: center; }
-.split-workspace .pane-tabbar + .pane-tabbar, .split-workspace .document-pane + .document-pane { border-left: 1px solid var(--border); }
+/* The divider draws the line between the two panes. */
 .split-workspace .pane-tabbar.active { box-shadow: inset 0 -2px 0 var(--accent); }
 .split-workspace .doc-tab { max-width: 200px; }
 .split-workspace .page-pill { left: 10px; bottom: 10px; }
