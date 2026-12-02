@@ -10,7 +10,7 @@ const dir = await mkdtemp(join(tmpdir(), 'pdfy-test-'));
 const out = join(dir, 'bundle.mjs');
 await build({
   stdin: {
-    contents: `export * from './src/theme/engine.ts'; export * from './src/core/geometry.ts'; export * from './src/core/model.ts'; export { THEME_STYLES, styleById } from './src/theme/presets.ts';`,
+    contents: `export * from './src/theme/engine.ts'; export * from './src/core/geometry.ts'; export * from './src/core/ink.ts'; export * from './src/core/model.ts'; export { THEME_STYLES, styleById } from './src/theme/presets.ts';`,
     resolveDir: process.cwd(), loader: 'ts',
   },
   bundle: true, format: 'esm', platform: 'neutral', outfile: out, logLevel: 'error',
@@ -354,6 +354,17 @@ test('measurements use the scale', () => {
   assert.equal(m.measureLabel(a), '1.00 in');
   const b = { kind: 'measure', measureType: 'area', pts: [0, 0, 72, 0, 72, 72, 0, 72], measureScale: 1 / 72, measureUnit: 'in', rect: [0, 0, 72, 72] };
   assert.equal(m.measureLabel(b), '1.00 in²');
+});
+
+test('partial eraser cuts a sparse stroke at exact circle boundaries', () => {
+  assert.deepEqual(m.erasePath([0, 0, 100, 0], 50, 0, 10), [[0, 0, 40, 0], [60, 0, 100, 0]]);
+  assert.deepEqual(m.erasePath([0, 0], 0, 0, 2), []);
+});
+test('eraser leaves distant repeated points and tangent strokes intact', () => {
+  const repeated = [0, 0, 0, 0, 20, 0];
+  assert.deepEqual(m.erasePath(repeated, 50, 50, 5), [repeated]);
+  assert.deepEqual(m.erasePath([0, 0, 0, 0], 50, 50, 5), [[0, 0, 0, 0]]);
+  assert.deepEqual(m.erasePath([0, 10, 100, 10], 50, 0, 10), [[0, 10, 100, 10]]);
 });
 
 await rm(dir, { recursive: true, force: true });

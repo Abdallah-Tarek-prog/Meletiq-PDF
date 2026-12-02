@@ -130,7 +130,7 @@ async function toSaveAnnot(a: Annot): Promise<SaveAnnot | null> {
   }
   if (a.attachment?.blob) {
     out.attachmentBytes = await a.attachment.blob.arrayBuffer();
-    out.attachment = { name: a.attachment.name, mime: a.attachment.mime, voice: a.attachment.voice };
+    out.attachment = { name: a.attachment.name, mime: a.attachment.mime, voice: a.attachment.voice, video: a.attachment.video };
   }
   // Arabic, Chinese and emoji do not fit the built-in font, so that text is saved as a sharp picture.
   const text = a.text ?? '';
@@ -162,6 +162,7 @@ async function toSavePage(session: Session, p: PageRef): Promise<SavePage> {
     source: p.source, index: p.index, view: p.view, rotate: p.rotate,
     absoluteRotate: (((p.baseRotate + p.rotate) % 360) + 360) % 360,
     crop: p.crop, annots, removed, flatten,
+    paper: p.paper, background: p.background, openAction: p.openAction,
     hiddenText: session.ocrWords.get(p.id),
   };
 }
@@ -191,7 +192,7 @@ async function loadPinnedFiles(session: Session, pages: PageRef[]) {
         const got = await src.pdf.getAttachmentContent(f.fileId) as unknown as { content?: Uint8Array } | Uint8Array | null;
         const bytes = got instanceof Uint8Array ? got : got?.content;
         if (!bytes) throw new Error('The attachment has no readable bytes.');
-        f.blob = new Blob([bytes as BlobPart], { type: f.mime || (f.voice ? 'audio/webm' : 'application/octet-stream') });
+        f.blob = new Blob([bytes as BlobPart], { type: f.mime || (f.voice ? 'audio/webm' : f.video ? 'video/webm' : 'application/octet-stream') });
       } catch (err) { throw new Error(`The pinned file "${f.name}" could not be read. Saving was stopped to keep the original file safe.`, { cause: err }); }
     }
   }

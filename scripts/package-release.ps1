@@ -10,7 +10,8 @@ try {
     $out = Join-Path $repoRoot "tests\output\release-$version"
     $payload = Join-Path $out 'payload'
     $native = Join-Path $out 'native'
-    foreach ($target in @($payload, $native)) {
+    $velopack = Join-Path $out 'velopack'
+    foreach ($target in @($payload, $native, $velopack)) {
         $resolved = [IO.Path]::GetFullPath($target)
         if (!$resolved.StartsWith($repoRoot + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Output outside workspace' }
         if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
@@ -34,10 +35,23 @@ try {
     Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $zip -Force
     $size = (Get-Item -LiteralPath $zip).Length
     Write-Host "Release v${version}: $([math]::Round($size/1MB,1)) MB, $($files.Count) verified app files"
+    # Package the same payload separately; the app's own updater continues to use the zip.
+    vpk pack --packId MeletiqPDF --packVersion $version --packDir $payload `
+        --packTitle 'Meletiq PDF' --packAuthors 'Abdallah Tarek' --mainExe PDFy.exe `
+        --icon (Join-Path $repoRoot 'host/pdfy.ico') --runtime win-x64 `
+        --framework 'net10.0-x64-desktop,webview2' --shortcuts StartMenuRoot --aumid Meletiq.PDF `
+        --skipVeloAppCheck --noPortable --noDefaultExclude --exclude '^$' --delta None `
+        --outputDir $velopack --skip-updates
+    if ($LASTEXITCODE) { throw 'Windows installer packaging failed' }
+    $setups = @(Get-ChildItem -LiteralPath $velopack -Filter '*Setup.exe' -File)
+    if ($setups.Count -ne 1) { throw 'Expected exactly one Velopack Setup.exe' }
+    $setup = Join-Path $out 'Meletiq-PDF-Setup.exe'
+    Copy-Item -LiteralPath $setups[0].FullName -Destination $setup -Force
+    Write-Host "Installer: $setup"
     if ($Publish) {
         $commit = (git rev-parse HEAD).Trim()
         if ($LASTEXITCODE) { throw 'Could not read the release commit' }
-        gh release create "v$version" $zip --repo Abdallah-Tarek-prog/PDFy --target $commit --title "Meletiq PDF $version" --generate-notes --latest
+        gh release create "v$version" $zip $setup --repo Abdallah-Tarek-prog/PDFy --target $commit --title "Meletiq PDF $version" --generate-notes --latest
         if ($LASTEXITCODE) { throw 'Release publication failed' }
     }
 } finally { Pop-Location }

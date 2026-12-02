@@ -89,7 +89,10 @@ export class Study {
     const t = this.host.tools.tool;
     if (!this.lookupOn || t !== 'hand') return;
     const target = e.target as Element;
-    if (target.closest('[data-id], .sel-handle, .read-layer, .inline-editor, input, textarea, select')) return;
+    if (target.closest('.sel-handle, .read-layer, .inline-editor, input, textarea, select')) return;
+    // With Word lookup on, a double-click is a look-up: the first click's highlight selection is dropped.
+    if (this.host.viewer.selectedAnnot()?.annot.kind === 'highlight') { this.host.viewer.select(null); this.host.onSelection(); }
+    if (target.closest('[data-id]') && !target.closest('.k-highlight')) return;
     // The double-click itself selected the word: look that up. A long selection is left alone.
     const picked = this.selectedText();
     if (picked) {
@@ -105,6 +108,10 @@ export class Study {
       return;
     }
     const r = hit.range.getBoundingClientRect();
+    if (target.closest('.k-highlight')) {
+      this.host.viewer.select(null); this.host.onSelection();
+      const sel = window.getSelection(); sel?.removeAllRanges(); sel?.addRange(hit.range);
+    }
     void showDictionary(hit.word, { x: r.left, y: r.bottom, sentence: this.sentenceAround(hit.word, hit.span) });
   }
 

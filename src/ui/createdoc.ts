@@ -2,8 +2,10 @@
 // PDF made from pictures. The paper is written as a small real PDF, so the lines are sharp
 // vector lines that print well, and many pages share one drawing.
 
+import { colourButton } from './colorpicker';
 import { openDialog } from './dialogs';
 import { clear, h, icon, pickFiles } from './dom';
+import { THEME_STYLES } from '../theme/presets';
 
 export type Paper = 'blank' | 'lined' | 'narrow' | 'grid' | 'dotted' | 'graph' | 'cornell' | 'music';
 
@@ -71,10 +73,12 @@ function paperMarks(paper: Paper, w: number, h: number): Prim[] {
 const hex = (c: string) => [1, 3, 5].map(i => (parseInt(c.slice(i, i + 2), 16) / 255).toFixed(3)).join(' ');
 const n = (v: number) => (Math.round(v * 100) / 100).toString();
 
-function streamFor(paper: Paper, w: number, h: number): string {
-  const ops: string[] = ['1 J 1 j'];
+function streamFor(paper: Paper, w: number, h: number, background = '#ffffff'): string {
+  const dark = parseInt(background.slice(1,3),16) + parseInt(background.slice(3,5),16) + parseInt(background.slice(5,7),16) < 384;
+  const ops: string[] = [`${hex(background)} rg 0 0 ${n(w)} ${n(h)} re f`, '1 J 1 j'];
   let stroke = '', width = -1, fill = '';
-  for (const p of paperMarks(paper, w, h)) {
+  for (const original of paperMarks(paper, w, h)) {
+    const p = dark ? { ...original, c: original.c === '#e9a3a3' ? '#a66b6b' : '#6b7b91' } : original;
     if (p.k === 'line') {
       if (p.c !== stroke) { ops.push(`${hex(p.c)} RG`); stroke = p.c; }
       if (p.w !== width) { ops.push(`${n(p.w)} w`); width = p.w; }
@@ -100,15 +104,15 @@ function pdfText(s: string): string {
 }
 
 /** A complete small PDF of `pages` pages of this paper. Every page shares one drawing. */
-export function makePaperPdf(opts: { title: string; paper: Paper; w: number; h: number; pages: number }): Blob {
+export function makePaperPdf(opts: { title: string; paper: Paper; w: number; h: number; pages: number; background?: string }): Blob {
   const count = Math.max(1, Math.min(500, Math.round(opts.pages)));
   const objs: string[] = [];
   const pageIds = Array.from({ length: count }, (_, i) => 5 + i);
   objs[1] = '<< /Type /Catalog /Pages 2 0 R >>';
   objs[2] = `<< /Type /Pages /Kids [${pageIds.map(i => `${i} 0 R`).join(' ')}] /Count ${count} >>`;
-  const body = opts.paper === 'blank' ? '' : streamFor(opts.paper, opts.w, opts.h);
+  const body = streamFor(opts.paper, opts.w, opts.h, opts.background);
   objs[3] = `<< /Length ${body.length} >>\nstream\n${body}\nendstream`;
-  objs[4] = `<< /Title ${pdfText(opts.title)} /Producer (Meletiq PDF) /CreationDate (D:${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}Z) >>`;
+  objs[4] = `<< /Title ${pdfText(opts.title)} /MeletiqPapers ${pdfText(JSON.stringify(Array.from({ length: count }, () => ({ paper: opts.paper, background: opts.background ?? '#ffffff' }))))} /Producer (Meletiq PDF) /CreationDate (D:${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)}Z) >>`;
   for (const id of pageIds) objs[id] = `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${n(opts.w)} ${n(opts.h)}] /Contents 3 0 R /Resources << >> >>`;
   let out = '%PDF-1.7\n%âãÏÓ\n';
   const offsets: number[] = [];
@@ -125,7 +129,7 @@ export function makePaperPdf(opts: { title: string; paper: Paper; w: number; h: 
 }
 
 /** Draws the paper small, for the preview in the dialogs. */
-function drawPreview(canvas: HTMLCanvasElement, paper: Paper, w: number, h: number) {
+function drawPreview(canvas: HTMLCanvasElement, paper: Paper, w: number, h: number, background = '#ffffff') {
   const box = 150;
   const k = Math.min(box / w, box / h);
   const dpr = Math.min(2, devicePixelRatio || 1);
@@ -135,7 +139,7 @@ function drawPreview(canvas: HTMLCanvasElement, paper: Paper, w: number, h: numb
   canvas.style.height = `${Math.round(h * k)}px`;
   const ctx = canvas.getContext('2d')!;
   ctx.setTransform(k * dpr, 0, 0, k * dpr, 0, 0);
-  ctx.fillStyle = '#fff';
+  ctx.fillStyle = background;
   ctx.fillRect(0, 0, w, h);
   for (const p of paperMarks(paper, w, h)) {
     if (p.k === 'line') { ctx.strokeStyle = p.c; ctx.lineWidth = Math.max(p.w, 0.6 / k); ctx.beginPath(); ctx.moveTo(p.x1, p.y1); ctx.lineTo(p.x2, p.y2); ctx.stroke(); }
@@ -144,12 +148,39 @@ function drawPreview(canvas: HTMLCanvasElement, paper: Paper, w: number, h: numb
 }
 
 export type CreateResult =
-  | { kind: 'blank'; title: string; paper: Paper; w: number; h: number; pages: number }
+  | { kind: 'blank'; title: string; paper: Paper; w: number; h: number; pages: number; background: string }
   | { kind: 'images'; title: string; files: File[]; fit: 'image' | 'a4' | 'letter'; margin: boolean };
 
-function paperFields(start: { paper?: Paper; size?: string; landscape?: boolean; pages?: number }, sameAs?: { w: number; h: number }) {
-  const paper = h('select', { class: 'cd-select', 'aria-label': 'Paper type' }, ...PAPERS.map(p => h('option', { value: p.id, selected: p.id === (start.paper ?? 'blank') }, p.name)));
-  const sizes = [...(sameAs ? [{ id: 'same', name: 'Same as this page', w: sameAs.w, h: sameAs.h }] : []), ...SIZES];
+function paperFields(start: { paper?: Paper; size?: string; landscape?: boolean; pages?: number }, sameAs?: { w: number; h: number; paper?: Paper; background?: string }) {
+  const paper = h('select', { class: 'cd-select', 'aria-label': 'Paper type' }, ...(sameAs ? [h('option', { value: 'same', selected: true }, "Same as the document's pages")] : []), ...PAPERS.map(p => h('option', { value: p.id, selected: !sameAs && p.id === (start.paper ?? 'blank') }, p.name)));
+  const theme = h('select', { class: 'cd-select', 'aria-label': 'Page theme' }, ...(sameAs ? [h('option', {value:'same',selected:true}, "Same as the document's pages")] : []), h('option',{value:'#ffffff'},'White'),h('option',{value:'#f8f0dc'},'Sepia'),h('option',{value:'#202124'},'Dark'));
+
+  // Suggested page colours, plus any colour from the full picker.
+  const custom = h('option', { value: '', hidden: true }, 'Custom colour');
+  theme.append(custom);
+  const SUGGESTED: [string, string][] = [
+    ...(sameAs ? [[sameAs.background ?? '#ffffff', "Same as the document's pages"] as [string, string]] : []),
+    ['#ffffff', 'White'], ['#f8f0dc', 'Sepia'], ['#202124', 'Dark'], ['#f1f3f4', 'Soft grey'], ['#e7f5ff', 'Soft blue'],
+    ['#ebfbee', 'Soft green'], ['#fff9db', 'Soft yellow'], ['#fff0f6', 'Soft pink'], ['#1e2a38', 'Night blue'], ['#2b2d31', 'Charcoal'],
+  ];
+  const swatches = SUGGESTED.map(([c, name], i) => h('button', { type: 'button', class: 'cd-swatch', title: name, 'aria-label': `Page colour: ${name}`, style: { background: c },
+    onclick: () => setTheme(sameAs && i === 0 ? 'same' : c) }));
+  const picker = colourButton(sameAs?.background ?? '#ffffff', c => setTheme(c), 'Any colour for the page');
+  picker.classList.add('cd-any-colour');
+  const setTheme = (value: string) => {
+    if (value !== 'same' && ![...theme.options].some(o => o !== custom && o.value === value)) {
+      custom.value = value; custom.textContent = `Custom colour ${value}`; custom.hidden = false;
+    }
+    theme.value = value; update();
+  };
+  const markTheme = () => {
+    const now = theme.value === 'same' ? 'same' : theme.value;
+    swatches.forEach((s, i) => s.classList.toggle('on', (sameAs && i === 0 ? 'same' : SUGGESTED[i][0]) === now));
+    const bg = now === 'same' ? sameAs?.background ?? '#ffffff' : now;
+    picker.dataset.value = bg; picker.style.background = bg;
+  };
+
+  const sizes = [...(sameAs ? [{ id: 'same', name: "Same as the document's pages", w: sameAs.w, h: sameAs.h }] : []), ...SIZES];
   const size = h('select', { class: 'cd-select', 'aria-label': 'Page size' }, ...sizes.map(s => h('option', { value: s.id, selected: s.id === (start.size ?? (sameAs ? 'same' : 'a4')) }, s.name)));
   const group = `orient-${Math.random().toString(36).slice(2, 7)}`;
   const portrait = h('input', { type: 'radio', name: group, value: 'portrait', checked: !start.landscape });
@@ -163,18 +194,21 @@ function paperFields(start: { paper?: Paper; size?: string; landscape?: boolean;
     const turned = s.id === 'same' ? landscape.checked !== (s.w > s.h) : landscape.checked;
     const w = s.id === 'same' ? (turned ? s.h : s.w) : landscape.checked ? long : short;
     const ht = s.id === 'same' ? (turned ? s.w : s.h) : landscape.checked ? short : long;
-    return { paper: paper.value as Paper, w, h: ht, pages: Math.max(1, Math.min(500, Math.round(+pages.value || 1))) };
+    return { paper: (paper.value === 'same' ? sameAs?.paper ?? 'blank' : paper.value) as Paper, background: theme.value === 'same' ? sameAs?.background ?? '#ffffff' : theme.value, w, h: ht, pages: Math.max(1, Math.min(500, Math.round(+pages.value || 1))) };
   };
   const update = () => {
     const r = read();
     about.textContent = PAPERS.find(p => p.id === r.paper)?.about ?? '';
-    drawPreview(preview, r.paper, r.w, r.h);
+    drawPreview(preview, r.paper, r.w, r.h, r.background);
+    markTheme();
   };
   if (sameAs) { portrait.checked = sameAs.h >= sameAs.w; landscape.checked = !portrait.checked; }
-  for (const el of [paper, size, portrait, landscape]) el.addEventListener('change', update);
+  for (const el of [paper, theme, size, portrait, landscape]) el.addEventListener('change', update);
   update();
   const fields = h('div', { class: 'cd-grid' },
     h('label', { class: 'cd-field' }, h('span', null, 'Paper type'), paper),
+    h('div', { class: 'cd-field' }, h('span', null, 'Page theme'), theme,
+      h('div', { class: 'cd-swatches', role: 'group', 'aria-label': 'Page colours' }, ...swatches, picker)),
     h('label', { class: 'cd-field' }, h('span', null, 'Page size'), size),
     h('div', { class: 'cd-field' }, h('span', null, 'Orientation'),
       h('div', { class: 'cd-radios' }, h('label', null, portrait, 'Portrait'), h('label', null, landscape, 'Landscape'))),
@@ -183,9 +217,9 @@ function paperFields(start: { paper?: Paper; size?: string; landscape?: boolean;
 }
 
 /** The Create document window: a blank or ruled document, or a PDF from pictures. */
-export function createDocumentDialog(): Promise<CreateResult | null> {
+export function createDocumentDialog(sameAs?: { w: number; h: number; paper?: Paper; background?: string }): Promise<CreateResult | null> {
   const title = h('input', { class: 'cd-title', value: 'Untitled', 'aria-label': 'Document title', spellcheck: false });
-  const blank = paperFields({});
+  const blank = paperFields({}, sameAs);
   let files: File[] = [];
   const fileList = h('div', { class: 'cd-files' });
   const fit = h('select', { class: 'cd-select', 'aria-label': 'Page size' },
@@ -240,10 +274,11 @@ export function createDocumentDialog(): Promise<CreateResult | null> {
 }
 
 /** Insert page: paper, size, orientation, how many, and where. */
-export async function insertPageDialog(current: { w: number; h: number }, pageNo: number): Promise<{ paper: Paper; w: number; h: number; pages: number; where: 'after' | 'before' | 'end' } | null> {
+export async function insertPageDialog(current: { w: number; h: number; paper?: Paper; background?: string }, pageNo: number, before = false): Promise<{ paper: Paper; w: number; h: number; pages: number; background: string; where: 'after' | 'before' | 'end' } | null> {
   const f = paperFields({}, current);
   const where = h('select', { class: 'cd-select', 'aria-label': 'Where' },
     h('option', { value: 'after' }, `After page ${pageNo}`), h('option', { value: 'before' }, `Before page ${pageNo}`), h('option', { value: 'end' }, 'At the end'));
+  where.value = before ? 'before' : 'after';
   const body = h('div', { class: 'create-doc single' }, h('div', { class: 'cd-main' },
     h('div', { class: 'cd-pane' }, h('div', null, f.fields, h('label', { class: 'cd-field' }, h('span', null, 'Where'), where)), h('div', { class: 'cd-side' }, f.preview, f.about))));
   const ok = await openDialog('Insert page', body, [{ label: 'Cancel', value: false }, { label: 'Insert', value: true, primary: true }], false, undefined, true);

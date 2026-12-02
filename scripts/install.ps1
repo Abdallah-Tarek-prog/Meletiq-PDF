@@ -12,8 +12,8 @@ if (-not $OpenWithOnly) {
     $link = $shell.CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Meletiq PDF.lnk")
     $link.TargetPath = $exe
     $link.WorkingDirectory = Split-Path $exe
-    $link.Description = 'Meletiq PDF - PDF editor and study workspace'
-    $link.IconLocation = "$exe,0"
+    $link.Description = 'Meletiq PDF - meletiq pdf reader, PDF editor, annotations and study workspace'
+    $link.IconLocation = "$(Join-Path (Split-Path $exe) 'Meletiq.ico'),0"
     $link.Save()
     $legacyShortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PDFy.lnk"
     if (Test-Path -LiteralPath $legacyShortcut) {
@@ -25,6 +25,7 @@ if (-not $OpenWithOnly) {
 $classes = 'HKCU:\Software\Classes'
 New-Item -Path "$classes\PDFy.Document\DefaultIcon" -Force | Out-Null
 Set-ItemProperty -Path "$classes\PDFy.Document" -Name '(default)' -Value 'PDF document'
+Set-ItemProperty -Path "$classes\PDFy.Document" -Name 'AppUserModelID' -Value 'Meletiq.PDF'
 Set-ItemProperty -Path "$classes\PDFy.Document\DefaultIcon" -Name '(default)' -Value "`"$exe`",0"
 New-Item -Path "$classes\PDFy.Document\shell\open\command" -Force | Out-Null
 Set-ItemProperty -Path "$classes\PDFy.Document\shell\open\command" -Name '(default)' -Value "`"$exe`" `"%1`""

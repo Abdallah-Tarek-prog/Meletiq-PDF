@@ -8,6 +8,7 @@ import type { Session } from '../core/session';
 import { readMarker } from '../study/markdown';
 import { allThemes, customThemes, saveCustomThemes, type MdTheme } from '../study/mdthemes';
 import { h } from '../ui/dom';
+import { fieldCommitted, pressFileButton, pressOwnButton } from '../features/scripts';
 import type { PageView, Viewer } from './viewer';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -113,10 +114,12 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
     }
     if (kind === 'attachment') {
       const name = d.file?.filename ?? 'attachment';
-      const audio = /\.(webm|ogg|oga|opus|mp3|wav|m4a|aac)$/i.exec(name);
+      // Video notes are named "Video note …"; a .webm with that name is a video, not a voice note.
+      const video = d.name !== 'Speaker' && (/\.(mp4|m4v|mov|mkv)$/i.test(name) || /^video note.*\.webm$/i.test(name));
+      const audio = video ? null : /\.(webm|ogg|oga|opus|mp3|wav|m4a|aac)$/i.exec(name);
       a.attachment = {
-        name, fileId: d.fileId, voice: d.name === 'Speaker' || !!audio,
-        mime: audio ? `audio/${audio[1].toLowerCase().replace('mp3', 'mpeg').replace('m4a', 'mp4').replace('oga', 'ogg').replace('opus', 'ogg')}` : '',
+        name, fileId: d.fileId, voice: d.name === 'Speaker' || !!audio, video: video || undefined,
+        mime: video ? (/\.webm$/i.test(name) ? 'video/webm' : /\.mov$/i.test(name) ? 'video/quicktime' : 'video/mp4') : audio ? `audio/${audio[1].toLowerCase().replace('mp3', 'mpeg').replace('m4a', 'mp4').replace('oga', 'ogg').replace('opus', 'ogg')}` : '',
       };
     }
     if (a.pts && kind !== 'text') {
@@ -214,6 +217,7 @@ async function stampsAsPictures(session: Session, page: PageRef, stamps: Annot[]
 export function buildOwnFields(viewer: Viewer, v: PageView) {
   const session = viewer.session;
   const fields = v.page.annots.filter(a => a.field && !a.ghost && a.field.type !== 'signature');
+  const pageIndex = () => session?.pages.indexOf(v.page) ?? -1;
   let host = v.el.querySelector(':scope > .own-fields') as HTMLElement | null;
   if (!fields.length) { host?.remove(); return; }
   if (!host) { host = h('div', { class: 'own-fields' }); v.el.append(host); }
@@ -234,7 +238,16 @@ export function buildOwnFields(viewer: Viewer, v: PageView) {
       session.replaceAnnot(page, now, { ...now, field: { ...now.field, value } }, 'Fill in a field');
     };
     if (!ctl) {
-      if (f.type === 'text') {
+      if (f.type === 'button') {
+        // A button made here: pressing it in Read does what it was set to do.
+        const btn = h('button', { class: 'own-field-ctl own-push', type: 'button' });
+        btn.addEventListener('click', e => {
+          e.stopPropagation();
+          const now = v.page.annots.find(x => x.id === a.id)?.field?.action;
+          if (session && now) void pressOwnButton(session, now, pageIndex());
+        });
+        ctl = btn as unknown as HTMLInputElement;
+      } else if (f.type === 'text') {
         ctl = ht > 40 ? h('textarea', { class: 'own-field-ctl' }) : h('input', { class: 'own-field-ctl', type: 'text' });
         ctl.addEventListener('input', () => session?.markDirty());
         ctl.addEventListener('change', () => commit(ctl!.value));
@@ -265,6 +278,12 @@ export function buildOwnFields(viewer: Viewer, v: PageView) {
       host.append(ctl);
     }
     Object.assign(ctl.style, box, { fontSize: `${Math.max(9, Math.min(ht * 0.6, 16))}px` });
+    if (f.type === 'button') {
+      const agent = a.author?.startsWith('Agent: ') ? ` [${a.author}]` : '';
+      ctl.textContent = (f.label || f.name) + (agent ? ' [Agent]' : '');
+      ctl.title = (f.label || f.name) + agent;
+      continue;
+    }
     if (ctl instanceof HTMLInputElement && (ctl.type === 'checkbox' || ctl.type === 'radio')) {
       // A focused choice must follow Undo too; only text edits need to keep their live value.
       ctl.checked = f.value === true || f.value === 'true';
@@ -296,18 +315,25 @@ export async function buildWidgets(viewer: Viewer, v: PageView, pdfPage?: PDFPag
     const left = Math.min(a[0], b[0]), top = Math.min(a[1], b[1]);
     const w = Math.abs(a[0] - b[0]), ht = Math.abs(a[1] - b[1]);
     const box = { left: `${left}px`, top: `${top}px`, width: `${w}px`, height: `${ht}px` };
+    const press = () => void pressFileButton(session, session.pages.indexOf(v.page), d, dest => void followDest(viewer, src.pdf, dest));
     if (d.subtype === 'Link') {
-      const link = h('a', { class: 'pdf-link', style: box, title: d.url || d.unsafeUrl || '' });
+      const link = h('a', { class: 'pdf-link', style: box, title: d.url || d.unsafeUrl || d.attachment?.filename || '' });
       link.addEventListener('click', e => {
         e.preventDefault();
-        if (d.url) window.open(d.url, '_blank', 'noopener');
+        if (d.actions || d.attachment || d.action) press();
+        else if (d.url) window.open(d.url, '_blank', 'noopener');
         else if (d.dest) void followDest(viewer, src.pdf, d.dest);
       });
       v.widgets.append(link);
+    } else if (d.subtype === 'Widget' && d.pushButton && !d.hidden) {
+      // The PDF draws the button itself; this only makes it pressable.
+      const btn = h('button', { class: 'pdf-push', type: 'button', style: box, title: d.alternativeText || d.fieldName || 'Button', 'aria-label': d.alternativeText || d.fieldName || 'Button' });
+      btn.addEventListener('click', e => { e.preventDefault(); press(); });
+      v.widgets.append(btn);
     } else if (d.subtype === 'Widget' && !d.readOnly) {
       const radioIds = d.radioButton ? (fieldObjects?.get(d.fieldName) ?? list.filter(f => f.radioButton && f.fieldName === d.fieldName)).map((f: any) => f.id as string) : [];
       const ctl = buildField(viewer, v, src, d, box, ht, radioIds);
-      if (ctl) { v.widgets.append(ctl); document.dispatchEvent(new CustomEvent('pdfy-form-found')); }
+      if (ctl) { ctl.dataset.annotId = d.id; v.widgets.append(ctl); document.dispatchEvent(new CustomEvent('pdfy-form-found')); }
     }
   }
 }
@@ -321,6 +347,9 @@ function buildField(viewer: Viewer, v: PageView, src: { pdf: any; formsEdited: b
     session?.markDirty();
     v.needsRender = true;
     viewer.schedule();
+    // The form's own checks and totals, if it has any.
+    const source = session && v.page.source ? session.sources.get(v.page.source) : null;
+    if (session && source) void fieldCommitted(session, source, d.id, value);
   };
   const saved = storage.getValue?.(d.id, { value: d.fieldValue })?.value ?? d.fieldValue;
   const size = `${Math.max(9, Math.min(height * 0.62, 16)) * viewer.scale}px`;

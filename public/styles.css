@@ -208,7 +208,7 @@ mark { background: #ffe066; color: #000; border-radius: 2px; padding: 0 1px; }
 .viewer[data-reading=night] .highlighter { mix-blend-mode: screen; }
 .viewer[data-mode=hand] .annot { pointer-events: bounding-box; cursor: move; }
 /* Text markup lets the page's words remain selectable with Pan. */
-.viewer[data-mode=hand] .annot:is(.k-highlight, .k-underline, .k-strikeout, .k-squiggly) { pointer-events: none; }
+.viewer[data-mode=hand] .annot:is(.k-underline, .k-strikeout, .k-squiggly) { pointer-events: none; }
 /* Pen strokes and lines are chosen by clicking on them, not anywhere in the box around them. */
 .viewer[data-mode=hand] .annot:is(.k-ink, .k-line, .k-arrow, .k-polyline):not(.ghost):not(.flat) { pointer-events: none; }
 .viewer[data-mode=hand] .annot:is(.k-ink, .k-line, .k-arrow, .k-polyline):not(.ghost):not(.flat) > path { pointer-events: visiblePainted; }
@@ -794,7 +794,9 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .split-workspace .pane-tabbar.active { box-shadow: inset 0 -2px 0 var(--accent); }
 .split-workspace .doc-tab { max-width: 200px; }
 .split-workspace .page-pill { left: 10px; bottom: 10px; }
-.split-workspace .zoom-pill { right: 10px; bottom: 60px; }
+.split-workspace .zoom-pill { right: 10px; bottom: 10px; }
+/* Both controls sit on one line; only a pane too narrow for both lifts the zoom controls. */
+.controls-tight > .zoom-pill { bottom: 60px; }
 .auto-scroll-origin { position: fixed; z-index: 1000; display: grid; place-items: center; width: 28px; height: 28px; transform: translate(-50%,-50%); pointer-events: none; border: 1px solid var(--border); border-radius: 50%; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .viewer.auto-scrolling, .viewer.auto-scrolling * { cursor: var(--auto-cursor, default) !important; }
 .markdown-editor { display: flex; flex-direction: column; padding: 0; border: 1px solid var(--accent); border-radius: 8px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); font-family: var(--font); line-height: 1.4; overflow: hidden; }
@@ -818,3 +820,39 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .md-editor-source { display: block; width: 100%; min-height: 100px; padding: 8px; border: 0; outline: 0; resize: none; font: 13px/1.5 Consolas, monospace; color: var(--text); background: var(--surface); tab-size: 2; }
 .document-pane:has(.markdown-editor) > .style-bar { display: none; }
 .md-formatbar .md-note-size { width: 42px; height: 28px; padding: 2px 3px; border: 1px solid var(--border); border-radius: 4px; font: inherit; background: var(--surface-2); color: var(--text); }
+
+/* Reading controls use the normal status surface; floating corners are opt-in. */
+.reading-status { display: flex; justify-content: space-between; align-items: center; min-height: 38px; padding: 2px 12px; background: var(--surface); border-top: 1px solid var(--border); }
+.reading-status .page-pill, .reading-status .zoom-pill { position: static; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
+.temporary-ink { position: absolute; pointer-events: none; z-index: 4; }
+.zooming .sizer { will-change: transform; pointer-events: none; }
+.stroke-preview { width: 68px; height: 28px; flex: none; }
+.style-bar input[type=range] { width: 80px; padding: 0; accent-color: var(--accent); }
+
+/* Page content must never scroll its own clipped annotation editors. */
+.page { overflow: clip; }
+.viewer { overflow-anchor: none; }
+.viewer.zooming .sizer { will-change: transform; }
+.page .overlay, .page .widgets, .page .own-fields, .page .matches { user-select: none; }
+.page input, .page textarea, .page [contenteditable=true] { user-select: text; }
+.read-layer br::selection { background: transparent; }
+.viewer[data-mode=hand] .annot.k-highlight { pointer-events: none; }
+
+.style-bar input[type=range] { width: 120px; }
+.style-bar { flex-wrap: nowrap; overflow-x: auto; max-width: calc(100% - 24px); }
+.reading-status { flex: none; gap: 12px; padding: 2px 6px; }
+.style-bar output { min-width: 30px; }
+
+/* Narrow halves: the page and zoom controls wrap inside their own pane instead of widening the window. */
+.reading-status { flex-wrap: wrap; min-width: 0; row-gap: 2px; }
+.reading-status .page-pill, .reading-status .zoom-pill { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+
+/* Page and zoom controls set to Hidden in Settings. */
+.page-pill.controls-off, .zoom-pill.controls-off { display: none !important; }
+
+/* Add page / Create document: suggested page colours and the full colour picker. */
+.cd-swatches { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; }
+.cd-swatch { width: 22px; height: 22px; padding: 0; border-radius: 50%; border: 1px solid var(--border); cursor: pointer; }
+.cd-swatch:hover { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cd-swatch.on { outline: 2px solid var(--accent); outline-offset: 2px; }
+.cd-any-colour { width: 22px; height: 22px; border-radius: 50%; background-image: conic-gradient(red, yellow, lime, aqua, blue, magenta, red) !important; }

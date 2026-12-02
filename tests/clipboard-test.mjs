@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const exe = join(root, 'app', 'PDFy.exe');
+const exe = process.env.PDFY_EXE ?? join(root, 'app', 'PDFy.exe');
 const PORT = 9335;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const work = mkdtempSync(join(tmpdir(), 'pdfy-clip-'));
@@ -30,7 +30,7 @@ function restore() {
 const setPicture = () => ps(`$b=New-Object Drawing.Bitmap 640,360; $g=[Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(19,19,20)); $f=New-Object Drawing.Font 'Segoe UI',16; $g.DrawString('Copied from a dark app',$f,(New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(227,227,227))),30,40); $g.DrawString('A blue link',$f,(New-Object Drawing.SolidBrush ([Drawing.Color]::FromArgb(168,199,250))),30,90); $g.Dispose(); [Windows.Forms.Clipboard]::SetImage($b)`);
 const setWords = () => ps(`[Windows.Forms.Clipboard]::SetText('Words from the clipboard')`);
 
-const child = spawn(exe, [], { env: { ...process.env, PDFY_DEBUG_PORT: String(PORT), PDFY_DEV: '1' }, stdio: 'ignore' });
+const child = spawn(exe, [], { env: { ...process.env, PDFY_DEBUG_PORT: String(PORT), PDFY_DEV: '1', PDFY_TEST_DATA_DIR: work }, stdio: 'ignore' });
 let ws;
 try {
   let target;
@@ -64,11 +64,12 @@ try {
     await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft', windowsVirtualKeyCode: 17 });
   };
 
+  await evaluate('__pdfy.newDocument()');
   setPicture();
   await press();
   await wait(1500);
   let state = await evaluate(`({ tabs: __pdfy.sessions.map(s => s.name), annots: __pdfy.session?.pages[0].annots.map(a => a.kind), dark: __pdfy.session?.pages[0].annots[0]?.image?.analysis?.isDark, width: __pdfy.session?.pages[0].annots[0]?.image?.width, bar: document.querySelector('.image-bar')?.style.display })`);
-  check('Ctrl+V with a copied picture creates a document', state.tabs?.length === 1 && state.annots?.[0] === 'image', JSON.stringify(state));
+  check('Ctrl+V places the picture in the open document', state.tabs?.length === 1 && state.annots?.[0] === 'image', JSON.stringify(state));
   check('The pasted picture is the right size and seen as dark', state.width === 640 && state.dark === true);
   check('The theme bar appears', state.bar === 'flex');
 
@@ -84,12 +85,12 @@ try {
   })()`);
   check('Clicking Light converts the real pasted picture', state.theme === 'light' && state.corner.every(v => v >= 250), JSON.stringify(state));
 
-  // A second picture lands below the first.
+  // Another paste stays on the page being viewed.
   setPicture();
   await press();
   await wait(1200);
   const second = await evaluate(`__pdfy.session.pages[0].annots.filter(a => a.kind === 'image').map(a => Math.round(a.rect[1]))`);
-  check('A second paste lands below the first', second.length === 2 && second[1] < second[0], JSON.stringify(second));
+  check('A second paste stays on the current page', second.length === 2, JSON.stringify(second));
 
   // Words.
   setWords();

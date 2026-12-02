@@ -33,6 +33,17 @@ export interface ImageAsset {
   look?: { pdf: Blob; page: number; of: Blob };
 }
 
+/**
+ * What a button or a page-open action does. Page numbers count from 1, in this document's order.
+ * "play" opens a file pinned in this PDF, such as a video or voice note, by its file name.
+ */
+export type PdfAction =
+  | { kind: 'page'; page: number }
+  | { kind: 'url'; url: string }
+  | { kind: 'play'; file: string }
+  | { kind: 'message'; text: string }
+  | { kind: 'script'; js: string };
+
 export interface Annot {
   id: string;
   kind: Kind;
@@ -67,7 +78,7 @@ export interface Annot {
   textColor?: string;
   image?: ImageAsset;
   /** A file or voice note pinned to this spot. */
-  attachment?: { name: string; mime: string; blob?: Blob; voice?: boolean; /** Where pdf.js keeps the bytes of a file already in the PDF. */ fileId?: string };
+  attachment?: { name: string; mime: string; blob?: Blob; voice?: boolean; /** A recorded video explanation. */ video?: boolean; /** Where pdf.js keeps the bytes of a file already in the PDF. */ fileId?: string };
   stamp?: string;
   measureUnit?: string;
   measureScale?: number; // Real units per point.
@@ -90,7 +101,7 @@ export interface Annot {
   smooth?: boolean;
   /** Dashed or dotted outline. Solid when unset. */
   dash?: 'dash' | 'dot';
-  field?: { type: 'text' | 'check' | 'radio' | 'dropdown' | 'list' | 'signature'; name: string; options?: string[]; /** What was filled in, before the form is saved. */ value?: string | boolean | string[] };
+  field?: { type: 'text' | 'check' | 'radio' | 'dropdown' | 'list' | 'signature' | 'button'; name: string; /** A button's caption. */ label?: string; /** What a button does when pressed. */ action?: PdfAction; options?: string[]; /** What was filled in, before the form is saved. */ value?: string | boolean | string[] };
   /** Comment thread. */
   replies?: Reply[];
   status?: ReviewStatus;
@@ -106,6 +117,8 @@ export interface Reply { id: string; author: string; text: string; when: number 
 export type ReviewStatus = 'none' | 'accepted' | 'rejected' | 'completed' | 'cancelled';
 
 export interface PageRef {
+  paper?: import('../ui/createdoc').Paper;
+  background?: string;
   id: string;
   source: string | null;   // null means a blank page.
   index: number;           // Page index in the source.
@@ -121,6 +134,8 @@ export interface PageRef {
   /** Existing annotations to mark flattened once read, after recovering unsaved work. */
   flatGhosts?: string[];
   rev?: number;            // Goes up when annotations change, so thumbnails know to redraw.
+  /** What happens when this page is shown. Unset keeps what the file has; null removes it. */
+  openAction?: PdfAction | null;
 }
 
 export interface Bookmark { id: string; pageId: string; title: string }
@@ -144,6 +159,8 @@ export interface SaveAnnot extends Omit<Annot, 'image'> {
 }
 
 export interface SavePage {
+  paper?: PageRef['paper'];
+  background?: string;
   source: string | null;
   index: number;
   view: [number, number, number, number];
@@ -156,6 +173,8 @@ export interface SavePage {
   hiddenText?: { x: number; y: number; w: number; h: number; text: string }[];
   /** Existing annotations, in pdf.js id form, to draw into the page and then remove. */
   flatten?: string[];
+  /** Unset keeps the page's own action; null removes it. */
+  openAction?: PdfAction | null;
 }
 
 export interface BuildOptions {

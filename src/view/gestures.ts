@@ -116,7 +116,7 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
     e.preventDefault();
     // A pinch's pixels are the browser's own measure of the fingers' movement, so they map straight
     // to scale. A mouse wheel click of 100 pixels is about a 20% step.
-    viewer.zoomAt(viewer.scale * Math.exp(-px * (pinch ? 0.01 : 0.0018)), e.clientX, e.clientY);
+    viewer.previewZoom(viewer.zoomScale * Math.exp(-px * (pinch ? 0.01 : 0.0018)), e.clientX, e.clientY);
   }, { passive: false });
 
   // ---- Middle button: click once to scroll with the pointer, click again to stop ----
@@ -139,12 +139,13 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
   sc.addEventListener('pointerdown', e => {
     if (e.pointerType !== 'touch' || !viewer.session) return;
     if ((e.target as Element).closest('.markdown-editor')) return;
+    if (e.isPrimary) { touches.clear(); pinch = null; stopDrag?.(); }
     touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
     cancelAnimationFrame(flick);
     if (touches.size === 2) {
       stopDrag?.();
       const [a, b] = [...touches.values()];
-      pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale: viewer.scale, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+      pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale: viewer.zoomScale, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
       // A second finger means a pinch, never a drawing.
       e.stopPropagation();
       hooks.cancelDrawing();
@@ -162,7 +163,7 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
       const [a, b] = [...touches.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-      viewer.zoomAt(pinch.scale * (dist / pinch.dist), mx, my);
+      viewer.previewZoom(pinch.scale * (dist / pinch.dist), mx, my);
       sc.scrollLeft -= mx - pinch.mx;
       sc.scrollTop -= my - pinch.my;
       pinch.mx = mx; pinch.my = my;

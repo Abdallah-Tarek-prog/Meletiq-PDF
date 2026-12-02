@@ -290,6 +290,7 @@ await test('Dictionary: with lookup on, selecting a word does not open it; Look 
 
 await test('Read picture: words in a pasted dark screenshot become selectable text', async () => {
   await closeAll();
+  if (!app.session) app.newDocument();
   await paste(await mockGemini());
   await until(() => app.session?.pages[0]?.annots.some(a => a.kind === 'image'), 6000, 'the pasted image');
   await settle();
@@ -307,13 +308,15 @@ await test('Read picture: words in a pasted dark screenshot become selectable te
   ok(spot, 'a word laid over the picture');
   const r = spot.getBoundingClientRect();
   ok(r.width > 2 && r.height > 2, 'placed over the picture');
-  // Double-clicking a word selects it and looks it up.
+  // With Word lookup on (the owner's rule: look-ups only when chosen), double-clicking a word looks it up.
+  app.study.toggleLookup(true); app.tools.setTool('hand');
   const range = document.createRange();
   range.selectNodeContents(spot);
   getSelection().removeAllRanges();
   getSelection().addRange(range);
   spot.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
   await until(() => document.querySelector('.dict-pop .dict-word'), 6000, 'the pop-up');
+  app.study.toggleLookup(false);
   document.querySelector('.word-bar .primary').click();
   ok(!document.querySelector('.read-layer'), 'Done removes the words');
   s.dirty = false;
@@ -366,6 +369,7 @@ await test('Font picker: search, keep at the top, choose', async () => {
   row.querySelector('.fp-star').click();
   ok(JSON.parse(localStorage.getItem('pdfy.fontFavourites')).includes('Georgia'), 'kept at the top');
   [...document.querySelectorAll('.fp-row')].find(r => r.textContent.includes('Georgia')).click();
+  await until(()=>app.tools.style('text').fontName === 'Georgia',2000,'queued font change');
   chosen = app.tools.style('text').fontName;
   eq(chosen, 'Georgia', 'new text boxes use it');
   anchor.remove();
@@ -385,12 +389,14 @@ await test('Colour picker: any colour by code, palette, and remembered', async (
   const hex = await until(() => document.querySelector('.colour-popover .cp-hex'), 2000, 'the picker');
   hex.value = '#12ab9c';
   hex.dispatchEvent(new Event('change'));
+  await until(()=>app.tools.style('pen').color === '#12ab9c',2000,'queued colour');
   eq(app.tools.style('pen').color, '#12ab9c', 'typed colour used');
   ok(document.querySelector('.colour-popover .cp-row-title')?.textContent, 'palettes shown');
   ok(JSON.parse(localStorage.getItem('pdfy.colourRecent'))[0] === '#12ab9c', 'remembered as recent');
   const sw = document.querySelectorAll('.colour-popover .cp-sw');
   ok(sw.length > 40, `${sw.length} ready-made colours`);
   sw[sw.length - 1].click();
+  await until(()=>app.tools.style('pen').color !== '#12ab9c',2000,'palette colour');
   ok(app.tools.style('pen').color !== '#12ab9c', 'a palette colour applies');
   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   app.tools.setStyle({ color: '#1a56db' }, 'pen');
@@ -612,6 +618,7 @@ await test('Review: Enter on a font in the list chooses it', async () => {
   const row = await until(() => [...document.querySelectorAll('.fp-row')].find(r => r.textContent.includes('Georgia')), 2000, 'Georgia');
   row.focus();
   row.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await until(()=>app.tools.style('text').fontName === 'Georgia',2000,'keyboard font');
   eq(app.tools.style('text').fontName, 'Georgia', 'chosen with the keyboard');
   app.tools.setStyle({ fontName: undefined }, 'text');
   s.dirty = false;
@@ -671,6 +678,7 @@ await test('Screens: study tools, for checking by eye', async () => {
   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   app.tools.setTool('hand');
   await closeAll();
+  if (!app.session) app.newDocument();
   await paste(await mockGemini());
   await until(() => app.session?.pages[0]?.annots.some(a => a.kind === 'image'), 6000, 'the pasted image');
   await settle();
@@ -680,12 +688,14 @@ await test('Screens: study tools, for checking by eye', async () => {
   const words = await A.readWords(shot.canvas, 'eng');
   A.showWordLayer(app.viewer.views.get(p2.id), words, shot);
   const spot = [...document.querySelectorAll('.read-layer span')].find(b => b.textContent.trim() === 'convert') ?? document.querySelector('.read-layer span');
+  app.study.toggleLookup(true); app.tools.setTool('hand'); // look-ups only happen when Word lookup is on
   const range = document.createRange();
   range.selectNodeContents(spot);
   getSelection().removeAllRanges();
   getSelection().addRange(range);
   spot.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
   await until(() => document.querySelector('.dict-pop .dict-word'), 6000, 'the pop-up');
+  app.study.toggleLookup(false);
   await wait(300);
   await window.__shot('37-read-picture');
   document.querySelector('.word-bar .primary')?.click();

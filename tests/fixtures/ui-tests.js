@@ -559,7 +559,8 @@ await test('Document tabs: switch and close', async () => {
   const tabs = () => [...document.querySelectorAll('.doc-tab')];
   eq(tabs().length, 2, 'two tabs');
   eq(app.session.name, 'form.pdf');
-  const t = tabs()[0].getBoundingClientRect();
+  const normal = tabs().find(t => t.querySelector('.name').textContent === 'normal.pdf');
+  const t = normal.getBoundingClientRect();
   await click(t.left + 30, t.top + 12);
   await settle();
   eq(app.session.name, 'normal.pdf', 'tab switches');
@@ -567,7 +568,7 @@ await test('Document tabs: switch and close', async () => {
   ok(app.viewer.views.size > 0, 'pages drawn');
   // Closing with unsaved work asks first.
   app.session.markDirty();
-  const x = tabs()[0].querySelector('button').getBoundingClientRect();
+  const x = tabs().find(t => t.querySelector('.name').textContent === 'normal.pdf').querySelector('button').getBoundingClientRect();
   await click(x.left + 6, x.top + 6);
   await wait(120);
   ok(document.querySelector('.overlay-bg')?.textContent.includes('Save your changes'), 'asks');

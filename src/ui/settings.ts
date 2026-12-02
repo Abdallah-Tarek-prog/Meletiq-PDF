@@ -6,6 +6,7 @@ import { CLOSED_DAYS, clearClosed } from '../features/library';
 import { updateControls } from '../features/updates';
 import { allThemes } from '../study/mdthemes';
 import { allSets, customSets, saveCustomSets } from '../study/prefsets';
+import { agentSetupLine } from '../features/agents';
 import { clearIgnoredWords, ignoredWords } from '../study/autocorrect';
 import { OCR_LANGUAGES } from '../study/ui';
 import type { App } from '../app';
@@ -243,7 +244,12 @@ function pages(app: App): HTMLElement {
       choice(s.pagesView, [['editor', 'Full-screen page editor'], ['sidebar', 'Side list']], v => { saveSettings({ pagesView: v }); if (v === 'sidebar') app.pageEditor.close(); }, 'Pages button')),
     setting('Mouse wheel zooms', 'On: the wheel zooms where the pointer is, and Shift with the wheel scrolls. Off: the wheel scrolls, and Ctrl with the wheel zooms. A touchpad pinch always zooms.',
       toggle(s.wheelZooms, v => saveSettings({ wheelZooms: v }), 'Mouse wheel zooms')),
+    setting('Reopen last session', 'Reopens file tabs in their previous order after a restart or crash. Files that cannot be reopened are skipped with a short notice.', toggle(s.reopenSession, v => saveSettings({ reopenSession: v }), 'Reopen last session')),
+    setting('Page and zoom controls', 'Hidden keeps the whole window for the page; Ctrl+G shows or hides them. Floating puts them in the bottom corners. Bottom bar puts them in a strip under the page.', choice(s.pageControls, [['hidden', 'Hidden'], ['floating', 'Floating'], ['bar', 'Bottom bar']], v => saveSettings({ pageControls: v }), 'Page and zoom controls')),
+    setting('Smoother zoom (uses more memory)', 'Scales the pages immediately during a gesture and keeps neighbouring pages ready. Sharp detail follows when you pause.', toggle(s.smootherZoom, v => saveSettings({ smootherZoom: v }), 'Smoother zoom (uses more memory)')),
     setting('Reopen at the page I left', 'Documents open again where you stopped reading.', toggle(s.reopenAtLastPage, v => saveSettings({ reopenAtLastPage: v }), 'Reopen at the page I left')),
+    setting('Scripts and actions in PDFs', 'Some PDFs run small programs: a button that plays a video, a message when a page opens, or a form that adds up totals. "Only PDFs made on this PC" runs them in files this app saved here, or that you allowed; others ask first. Off saves memory: the script engine is never loaded. Buttons that only go to a page or open a link always work.',
+      choice(s.pdfScripts, [['own', 'Only PDFs made on this PC'], ['all', 'All PDFs'], ['off', 'Off']], v => saveSettings({ pdfScripts: v }), 'Scripts and actions in PDFs')),
     h('div', { class: 'st-tips' },
       h('h3', { class: 'st-sub' }, 'Ways to move around'),
       h('ul', null,
@@ -324,6 +330,10 @@ function general(app: App): HTMLElement {
   author.addEventListener('change', () => saveSettings({ author: author.value.trim() || 'Meletiq PDF user' }));
   return h('div', { class: 'st-section' },
     setting('Your name', 'Shown on comments and markups you add.', author),
+    setting('AI agents', 'Allow agents on this Windows account to read and edit open PDFs. Agent additions are marked and can be undone. Scripts they add are trusted when saved here.',
+      toggle(s.agentAccess, v => saveSettings({ agentAccess: v }), 'AI agents')),
+    agentSetupLine() ? setting('Connect an agent', 'Once, for Claude Code: copy this line, paste it into a terminal and press Enter, then start Claude Code again. Other agents can use the same program with --mcp.',
+      h('button', { class: 'btn small', onclick: safe(async () => { await navigator.clipboard.writeText(agentSetupLine()); toast('Copied. Paste it into a terminal.', 'ok'); }, 'Copying') }, 'Copy the setup line')) : null,
     updateControls(),
     setting('Recently closed documents', `Kept for ${CLOSED_DAYS} days on the Home screen, then forgotten. Only a link to each file is kept, never a copy.`,
       h('button', { class: 'btn small', onclick: safe(async () => { await clearClosed(); toast('The recently closed list is empty.', 'ok'); }) }, 'Clear the list')),

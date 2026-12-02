@@ -13,7 +13,28 @@ Adobe Acrobat is listed as the reference for what a full editor can do.
 | ⬜ | Not built yet |
 | ☁️ | Needs an outside service, so not built |
 
-Last updated 2026-11-06 (second update that day). See "How this was checked" at the end.
+Last updated 2026-11-17. The November source changes are not installed or released. See "How this was checked" at the end.
+
+
+## November 17 owner batch (source only)
+
+Built and checked in isolated browser/native tests. See [the batch report](OWNER-BATCH-2026-11-17.md)
+for exact counts, remaining baseline test failures, measurements and disk changes.
+
+| Addition | Behaviour |
+|---|---|
+| Last session | On by default; continuously stores file links, tab order, each pane's selected tab and reading state. Skips missing files with a notice; a file that takes over 8 s keeps opening in the background and its tab appears when ready; unsaved work still uses crash recovery |
+| Tab closing | Right-click tabs or empty strip → Close all in that pane; Close others/right stop at a cancelled save prompt |
+| Zoom | Auto fit and percentage remain visible; immediate gesture scaling, sharp redraw after settling, optional neighbour cache; smoother mode on by default |
+| Text selection | Coincident duplicate PDF text is filtered from the selectable layer, preventing stacked selection backgrounds and duplicated copied words |
+| Eraser | Whole stroke or partial stroke, with a Size slider (4–120 px on screen) and a ring pointer of that size; swept cuts split paths, and a gesture is one undo step. Mode and size persist |
+| Space scrolling | A tap of Space glides (about 0.3 s) to the top of the next page at the same zoom, so the whole page shows; a page taller than the window goes a screen at a time. Shift+Space goes back. The wheel or a click stops a glide |
+| Temporary ink | Edit → More, or Ctrl+I (changeable in Shortcuts); one bounded overlay canvas per visible page, no PDF/save/recovery/undo changes, clear/erase, discarded on tab close |
+| Tool sliders | Opacity and thickness with live stroke preview, stored per tool |
+| Edge editors | Text and Markdown editors are bounded horizontally to the page and viewport, using the earlier vertical fix's approach |
+| Highlights | Click to select, recolour/delete; explicit dictionary double-click still works over them |
+| New pages | Paper and page theme (same/light/dark/sepia, ten suggested colour swatches, or any colour from the spectrum picker), same-document default, saved theme metadata; context insertion before/after uses the clicked page's dimensions |
+| Windows discovery | Installer/app repair writes searchable description/keywords and the stable AppUserModelID. Disposable shortcut verified; live Start search/index not modified or verified |
 
 ---
 
@@ -21,9 +42,9 @@ Last updated 2026-11-06 (second update that day). See "How this was checked" at 
 
 | Feature | What the user sees | Status |
 |---|---|---|
-| Paste image directly | Ctrl+V drops a copied image onto the page. Tested with the real Windows clipboard in the real app | ✅ |
+| Paste image directly | Ctrl+V puts the image on the page under the pointer, otherwise the most visible page of the side you are working in; never on another page. Tested with the real Windows clipboard in the real app | ✅ |
 | Paste with no document open | A new document is created around the image | ✅ |
-| Stacked pasting | Each paste lands under the last and flows to a new page when full | ✅ |
+| Current-page pasting | Captures the focused document/page before decoding; pointer page wins within that pane, otherwise the most visible page. Images can overlap when full and never flow to another page | ✅ |
 | Dark → Light | A dark screenshot becomes a real light version, on exact target colours | ✅ |
 | Light → Dark | The same in the other direction | ✅ |
 | Style targets | Gemini, ChatGPT, Claude, GitHub, VS Code, Neutral, Sepia. Gemini checked against its real public page. The others are from memory, not measured | 🟡 |
@@ -69,7 +90,7 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 | Multi-select and lasso | Drag a box, or draw a loop, around objects to select them together | ✅ |
 | No Windows title bar | PDFy's own header holds minimise, maximise and close. All four edges and corners resize. Maximised, it fills the screen exactly. Checked in the real app on this PC at 125% scaling | ✅ |
 | Moving and snapping the window | Drag the header to move it, double-click to maximise, Snap to screen edges. Built on Windows' own support, but not yet tried with a real mouse | 🔵 |
-| Floating controls | Page number bottom left and zoom bottom right, as in Xodo. Style options float above the page only when something is chosen, so the page never jumps | ✅ |
+| Reading controls | Page navigation, Auto fit and zoom percentage. Settings → Page and zoom controls: Hidden (default; Ctrl+G shows them, Ctrl+G again hides them), Floating in the bottom corners, or Bottom bar. Style options appear for the selected tool/object | ✅ |
 | Interface themes | 13 rebuilt palettes: Graphite (default dark), Carbon, Slate, Midnight, Mocha, Dracula, Nord, Forest, Ember, Daylight (default light), Paper, Lilac and Sage. Choose under View or Settings → Appearance. Theme text and secondary labels meet 4.5 to 1; focus outlines meet 3 to 1 | ✅ |
 | Livelier note themes | Refreshed dark Markdown note themes, plus Tokyo Night, Catppuccin, Dracula and Nord | ✅ |
 
@@ -84,7 +105,7 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 | Colours keep their size | Each colour of each tool keeps its own thickness and opacity | ✅ |
 | Pen and tablet settings | Pointer while drawing (cross, dot, pen-size ring, arrow, hidden), only the pen draws, side button (erase, select, move, menu), eraser end, write straight away in Read, smoothing, Shift for straight lines, a test pad that shows what Windows reports | ✅ simulated pen events; 🔵 not yet tried with a real tablet |
 | Moving around | Ctrl+wheel and touchpad pinch zoom at the pointer, hold the wheel and move to scroll (let go to stop), or click it once and click again to stop, one-finger move and two-finger pinch on touch screens, optional wheel-zooms setting | ✅ simulated events; 🔵 not yet tried on a real touchpad or touch screen |
-| Settings window | Six clear sections. Interface themes as live pictures, applied with one click. Make your own theme from five colours, with a readability warning | ✅ |
+| Settings window | Seven sections. Interface themes as live pictures, applied with one click. Make your own theme from five colours, with a readability warning | ✅ |
 | Feature guide | Twelve illustrated steps on what PDFy does differently. Opens on the first start and once after each update. Also in Settings and More | ✅ |
 | Collections | Named, coloured collections on Home also appear as collapsible tab groups. Rename or recolour a group, drag documents between groups, or close a group while keeping its saved file links. Only a link is kept, never a copy | ✅ |
 | Wording | Status texts are full sentences | ✅ |
@@ -113,7 +134,7 @@ All of these are on the **Edit** toolbar, beside the text tools (they had their 
 |---|---|---|
 | Equations | Type LaTeX with a live preview and a palette of symbols. It lands on the page as a movable, resizable object. Double-click to edit. Saved as sharp vector drawing, and stays editable after reopening | ✅ |
 | Markdown notes | Edit formatted text with a toolbar: bold, italic, underline, text colours, headings, bullets, numbering, tasks and highlights. Import .md or switch to Source for Markdown, tables, callouts and equations. Done shows the finished note; double-click to edit again. Formatting survives PDF save/reopen | ✅ |
-| Note themes | 8 ready-made looks. Every font, size, spacing and colour can be changed. Editing a ready-made one makes your own copy | ✅ |
+| Note themes | 12 ready-made looks. Every font, size, spacing and colour can be changed. Editing a ready-made one makes your own copy | ✅ |
 | Notes in the saved file | The desktop app saves notes and equations as real vector text, the same as on screen. In testing, three boxes took 0.9 s to save, and 4 ms when unchanged | ✅ |
 | Arabic in saved notes | Shows correctly, right to left, as real text. Copying it out of the saved PDF gives the joined letter shapes in display order, because that is how the print engine writes Arabic | 🟡 |
 | Any installed font | The font picker lists every font on this PC, 365 on this one, each shown in its own letters. Star to keep at the top. Add your own font files; they are kept and embedded in saved files | ✅ |
@@ -160,6 +181,8 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Multiple documents in tabs, each retaining its page, both scroll offsets, zoom and layout when switching | ✅ |
 | Side-by-side document panes with separate tab bars; move tabs between halves, edit/save either pane, and merge back without closing files | ✅ |
 | Natural A–Z tab order from every opening route, including separate Explorer opens, file pickers, drops, collections, history and recovery | ✅ |
+| Tabs arranged by hand keep their order: new tabs go at the end instead of re-sorting A–Z; A–Z returns once every tab is closed | ✅ (2026-11-17, browser test) |
+| Ctrl+Tab goes to the last tab used, like Alt+Tab; hold Ctrl and press Tab again to go further back; Ctrl+Shift+Tab goes the other way; stays within the focused split side | ✅ (2026-11-17, browser test with real key presses) |
 | GitHub Releases updates: automatic checks/downloads, checksum verification, installation after the normal save/close flow, and a previous-release backup | ✅ |
 | Continuous, single-page and two-page views | ✅ |
 | Zoom: fit width, fit page, custom | ✅ |
@@ -213,6 +236,8 @@ Source: xodo.com tool list and the Xodo app store listings.
 | File attachments, for the whole document | ✅ |
 | File attachment pinned to a spot on a page | ✅ |
 | Sound annotations | Voice notes record with a level meter, can be heard before keeping, and pin to the page. One click opens a player (play, seek, speed, save a copy, delete), also after saving and reopening. Stored as attached files, not the old PDF sound format, so other PDF apps open them as files | 🟡 |
+| Video notes | Record with the camera or the screen plus microphone, watch back, keep, and pin to the page. Stored inside the PDF as an attached file (MP4 where possible, about 9 MB a minute) and played in a small player. Tested with the test browser's fake camera, not yet with a real one | 🟡 |
+| AI agents (MCP connector): read pages, add notes, buttons, page actions and files, save. Off until turned on, this PC and Windows account only, every change marked and undoable | ✅ |
 | Real-time collaboration | ☁️ |
 
 ### Edit and pages
@@ -290,7 +315,7 @@ Adobe's own matrix could not be fully read, so treat this list as close, not exh
 | Form field auto-detect | ✅ |
 | Create PDF from a web page | ✅ |
 | Accessibility check. A quick check, no auto-tagging | 🟡 |
-| Form scripting (JavaScript) | ⬜ |
+| Scripts, buttons and page-open actions in PDFs. Runs page-open actions, push buttons, links and form calculations (pdf.js script engine, loaded only when needed). Settings: only PDFs saved on this PC (default; others ask first), all PDFs, or off. Make your own: Button tool and "When this page opens…" (play a video or voice note, go to a page, open a link, show a message, or a hand-written script). Form totals, trust and blocking are tested. Once saved and reopened, a button can be pressed but no longer edited; Adobe Acrobat may not find a video pinned to a page; and a script that never ends can freeze the window | 🟡 |
 | Preflight and PDF/X print production | ⬜ |
 | PDF portfolios | ⬜ |
 | Certificate-based encryption | ⬜ |
@@ -305,7 +330,7 @@ Adobe's own matrix could not be fully read, so treat this list as close, not exh
 |---|---|---|
 | Huge files open fast and are not loaded whole | 3,000 pages open in about 0.3 s. A 144 MB file opens in about 0.1 s | ✅ |
 | Only visible pages use image memory | At most 4 pages live, 5.4 megapixels, while jumping around 3,000 pages. Page memory did not grow | ✅ |
-| Extreme zoom stays safe | Whole-page canvas capped at 12 megapixels. Visible area stays sharp at 800% | ✅ |
+| Extreme zoom stays safe | Whole-page canvas capped at 12 megapixels. Visible area is rendered sharply; tested at 6400%. Zoom is limited by browser coordinate safety rather than a fixed 800% cap | ✅ |
 | Interface never freezes on heavy work | Longest pause 7 ms during repeated theme conversion. 4K screenshot converts in about 70 ms | ✅ |
 | Opening and closing returns memory | Memory did not grow over 12 open and close cycles | ✅ |
 | Damaged files give a message, not a crash | Empty, fake and cut-off PDFs refused. Scrambled PDF repaired and opened | ✅ |

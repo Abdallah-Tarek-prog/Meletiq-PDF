@@ -139,7 +139,7 @@ async function knownPath(handle: FileSystemFileHandle): Promise<string | null> {
 }
 
 /** Restored native handles lose browser permission; renew only a file previously granted to PDFy. */
-export async function readableHandle(handle: FileSystemFileHandle): Promise<FileSystemFileHandle | null> {
+export async function readableHandle(handle: FileSystemFileHandle, quiet = false): Promise<FileSystemFileHandle | null> {
   if (!handle.queryPermission) return handle;
   try { if (await handle.queryPermission({ mode: 'read' }) === 'granted') return handle; } catch { /* Try native renewal. */ }
   if (isDesktop()) {
@@ -154,11 +154,13 @@ export async function readableHandle(handle: FileSystemFileHandle): Promise<File
         }
       } catch { /* The caller keeps the entry if access cannot be renewed. */ }
     }
+    if (quiet) return null;
     // A link created before locations were recorded needs one explicit choice of the original file.
     toast(`Choose “${handle.name}” once to restore its file link.`, 'info', 6000);
     const picked = await confirmSameFile(handle);
     return picked.ok ? picked.handle ?? null : null;
   }
+  if (quiet) return null;
   try { return await handle.requestPermission?.({ mode: 'read' }) === 'granted' ? handle : null; }
   catch { return null; }
 }

@@ -28,6 +28,18 @@ function localFrame(a: Annot): string {
 const isLineFamily = (a: Annot) => a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline';
 
 export function annotNode(a: Annot): SVGElement {
+  const node = plainAnnotNode(a);
+  if (a.author?.startsWith('Agent: ') && a.field?.type !== 'button') {
+    const frame = s('g', { class: 'agent-badge', transform: `${localFrame(a)} translate(0 -14)`, 'aria-label': `Added by an agent. ${a.author}`, 'pointer-events': 'none' });
+    const title = s('title'); title.textContent = `Added by an agent. ${a.author}`;
+    const label = s('text', { x: 3, y: 10, 'font-size': 9, 'font-family': 'Arial, sans-serif', fill: '#0b3d91' }); label.textContent = 'Agent';
+    frame.append(title, s('rect', { width: 32, height: 13, rx: 2, fill: '#e8f0fe' }), label);
+    node.append(frame);
+  }
+  return node;
+}
+
+function plainAnnotNode(a: Annot): SVGElement {
   const g = s('g', { 'data-id': a.id, class: `annot k-${a.kind}${a.kind === 'highlight' || a.marker ? ' highlighter' : ''}${a.ghost ? ' ghost' : ''}${a.field ? ' own-field' : ''}${a.flat ? ' flat' : ''}`, opacity: a.ghost ? null : a.opacity });
 
   if (a.ghost) {
@@ -57,6 +69,18 @@ export function annotNode(a: Annot): SVGElement {
     g.append(s('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: 'rgba(11,87,208,.08)', stroke: '#0b57d0', 'stroke-width': 0.75, 'stroke-dasharray': '3 2' }));
     return g;
   }
+  if (a.field?.type === 'button') {
+    // A button made here: a rounded box with its caption, as it will look in the saved PDF.
+    const [x0, y0, x1, y1] = a.rect;
+    g.append(s('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, rx: Math.min(6, (y1 - y0) / 3), fill: '#e8f0fe', stroke: '#0b57d0', 'stroke-width': 1 }));
+    const frame = s('g', { transform: localFrame(a) });
+    const size = Math.max(6, Math.min(12, (y1 - y0) * 0.45));
+    const label = s('text', { class: 'field-label', x: (x1 - x0) / 2, y: (y1 - y0) / 2 + size * 0.35, 'font-size': size, 'text-anchor': 'middle', fill: '#0b3d91', 'font-family': 'Arial, sans-serif', 'font-weight': 600 });
+    label.textContent = a.field.label || a.field.name;
+    frame.append(label);
+    g.append(frame);
+    return g;
+  }
   if (a.field) {
     const [x0, y0, x1, y1] = a.rect;
     g.append(s('rect', { x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: 'rgba(11,87,208,.08)', stroke: '#0b57d0', 'stroke-width': 0.75 }));
@@ -72,7 +96,7 @@ export function annotNode(a: Annot): SVGElement {
     const [x0, y0, x1, y1] = a.rect;
     g.append(s('path', { d: segsToSvg(shape.fill), fill: a.color, stroke: '#5f5a2a', 'stroke-width': 0.75 }));
     const mark = s('text', { 'font-size': (y1 - y0) * 0.55, 'text-anchor': 'middle', transform: `translate(${(x0 + x1) / 2} ${y0 + (y1 - y0) * 0.3}) scale(1 -1)` });
-    mark.textContent = a.attachment?.voice ? '♪' : '📎';
+    mark.textContent = a.attachment?.video ? '▶' : a.attachment?.voice ? '♪' : '📎';
     g.append(mark);
     return g;
   }
@@ -133,7 +157,15 @@ export function annotNode(a: Annot): SVGElement {
     const fo = s('foreignObject', { width: w, height: ht });
     const div = h('div', { class: 'md-box', dir: 'auto' });
     div.style.cssText = themeVars(themeById(a.mdTheme), a.fontSize);
-    void renderMarkdownInto(div, a.text ?? '').catch(err => console.warn('Equation in a note', err));
+    void renderMarkdownInto(div, a.text ?? '').then(() => {
+      if (div.scrollHeight <= ht + 1) return;
+      const theme = themeById(a.mdTheme), size = Math.min(14, ht, w);
+      const indicator = s('g', { class: 'overflow-indicator', 'aria-label': 'Some text is hidden; enlarge this note' });
+      const title = s('title'); title.textContent = 'Some text is hidden; enlarge this note';
+      const text = s('text', { x: w - size / 2, y: ht - 2, fill: theme.text, 'font-size': size, 'text-anchor': 'middle' }); text.textContent = '…';
+      indicator.append(title, s('rect', { x: w - size, y: ht - size, width: size, height: size, fill: theme.background }), text);
+      frame.append(indicator);
+    }).catch(err => console.warn('Equation in a note', err));
     fo.append(div);
     frame.append(fo);
     g.append(frame);
@@ -189,6 +221,7 @@ export const canBend = (a: Annot) => (a.kind === 'line' || a.kind === 'arrow') &
 
 /** Selection frame and handles, in screen pixels, so their size does not change with zoom. */
 export function selectionNode(a: Annot, p: PageRef, vp: Viewport, handles = true): SVGElement {
+  if (a.kind === 'highlight') handles = false;
   if (handles && hasEnds(a)) {
     const g = s('g', { class: 'selection' });
     const [x0, y0] = toScreen(vp, a.pts![0], a.pts![1]), [x1, y1] = toScreen(vp, a.pts![2], a.pts![3]);

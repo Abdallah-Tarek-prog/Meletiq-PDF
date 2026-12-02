@@ -8,6 +8,8 @@ const closeAll = async () => { for (const s of [...app.sessions]) { s.dirty = fa
 const tab = s => document.querySelector(`[data-session-id="${s.id}"]`);
 const names = side => [...document.querySelectorAll(`.pane-tabbar[data-pane="${side}"] .doc-tab .name`)].map(t => t.textContent).join(',');
 const panes = () => app.panes;
+// These checks cover the bottom bar, which is a choice in Settings (Hidden is the default since 2026-11-18).
+{ const st = JSON.parse(localStorage.getItem('pdfy.settings') ?? '{}'); st.pageControls = 'bar'; localStorage.setItem('pdfy.settings', JSON.stringify(st)); app.refresh(false); }
 async function test(name, run) {
   console.log('TEST', name);
   try { await run(); results.push({ name, ok: true }); }
@@ -163,9 +165,9 @@ try {
         const header = pane.header.getBoundingClientRect(), body = pane.el.getBoundingClientRect();
         check(Math.abs(header.left - body.left) < 2 && Math.abs(header.width - body.width) < 2, 'Tab halves are not aligned to the views');
       }
-      const active = app.viewer.scroller.parentElement.getBoundingClientRect();
+      const active = (document.querySelector('.reading-status:not(.pane-reading-status):not([hidden])') ?? app.viewer.scroller.parentElement).getBoundingClientRect();
       for (const control of document.querySelectorAll('.page-pill,.zoom-pill')) {
-        const r = control.getBoundingClientRect(); check(r.left >= active.left && r.right <= active.right, 'Page or zoom controls escape their pane');
+        const r = control.getBoundingClientRect(); check(r.left >= active.left && r.right <= active.right, `Page or zoom controls escape their pane at ${width}: ${control.className} ${Math.round(r.left)}-${Math.round(r.right)} vs ${Math.round(active.left)}-${Math.round(active.right)} host ${control.parentElement?.className}`);
       }
       await window.__shot('split-view-' + width);
     }

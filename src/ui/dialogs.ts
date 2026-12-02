@@ -16,6 +16,8 @@ export function openDialog<T>(title: string, body: Node, buttons: DialogButton<T
     const key = (e: KeyboardEvent) => {
       // Only the window on top answers, so Escape in a window opened from another closes just that one.
       if (overlay !== [...document.querySelectorAll('.overlay-bg')].pop()) return;
+      // Keys typed in a pop-up opened from the window, such as the colour picker, belong to that pop-up.
+      if (e.target instanceof Element && e.target !== document.body && !overlay.contains(e.target)) return;
       if (e.key === 'Escape') { e.stopPropagation(); close(dismissValue); }
       if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement)) {
         const p = buttons.find(b => b.primary);

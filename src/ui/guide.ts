@@ -1,13 +1,14 @@
 // The feature guide: a short illustrated tour of what PDFy does that other PDF apps do not.
 // It opens by itself the first time PDFy starts and once after each update, and any time from
 // Settings or the More menu. The pictures are drawn with the page's own styles, so the guide
-// weighs a few kilobytes and follows the interface theme.
+// weighs a few kilobytes and follows the interface theme. They move by sliding, growing and fading only,
+// which the graphics card does alone, and stay still when Windows is set to show fewer animations.
 
 import { getSettings, saveSettings } from '../core/settings';
 import { h, icon } from './dom';
 
 /** Raise this when the guide gains something new, so it opens once after the update. */
-export const GUIDE_VERSION = '2026-11-09';
+export const GUIDE_VERSION = '2026-12-02';
 
 interface Slide { id: string; title: string; lead: string; points: string[]; keys?: string[]; isNew?: boolean; art: () => HTMLElement }
 
@@ -15,11 +16,14 @@ const el = (cls: string, ...kids: (Node | string | null)[]) => h('div', { class:
 const line = (w: number, cls = '') => h('span', { class: `ga-line ${cls}`, style: { width: `${w}%` } });
 const page = (...kids: (Node | null)[]) => el('ga-page', ...kids);
 
+/** Topics on the welcome page. Choosing one goes straight to it. */
+const TOPICS: [string, string][] = [['Paste', 'paste'], ['Notes', 'markdown'], ['Equations', 'equations'], ['Dictionary', 'words'], ['Pen', 'pen'], ['Pages', 'pages'], ['Voice', 'notes'], ['Video', 'video'], ['Buttons', 'buttons'], ['AI agents', 'agents']];
+
 const SLIDES: Slide[] = [
   {
-    id: 'welcome', title: 'Welcome to Meletiq PDF', lead: 'A PDF editor for studying and note-taking. Here is what makes it different, in about two minutes.',
+    id: 'welcome', title: 'Welcome to Meletiq PDF', lead: 'A PDF editor for studying and note-taking. Here is what makes it different, in about three minutes. Or choose a topic under the picture.',
     points: ['Read, annotate and organise PDFs, with familiar keyboard shortcuts.', 'Paste screenshots and turn them light or dark to match your notes.', 'Markdown notes, equations, a dictionary with Arabic, and reading words from pictures.'],
-    art: () => el('ga-art ga-welcome', el('ga-logo', icon('contrast', 46)), el('ga-chips', ...['Paste', 'Themes', 'Notes', 'Equations', 'Dictionary', 'Pen'].map(t => h('span', { class: 'ga-chip' }, t)))),
+    art: () => el('ga-art ga-welcome', el('ga-logo', h('img', { src: 'brand/app-icon.svg', width: 96, height: 96, alt: '' })), el('ga-chips', ...TOPICS.map(([t, id]) => h('button', { class: 'ga-chip', type: 'button', 'data-topic': id }, t)))),
   },
   {
     id: 'paste', title: 'Paste a screenshot, then flip its theme', lead: 'Copy anything on screen and press Ctrl+V. It lands on the page, and one click turns a dark screenshot light, or a light one dark.',
@@ -55,33 +59,55 @@ const SLIDES: Slide[] = [
   {
     id: 'pen', title: 'Made for a pen and a graphics tablet', lead: 'Each pen colour keeps its own thickness and opacity, so a thin black pen and a thick yellow marker are one click apart.',
     points: ['Choose the pointer: cross, dot, a ring the size of the pen, or hidden.', 'The pen’s side button and eraser end can erase, select or move the page.', 'Hold Shift while writing for a straight line. “Only the pen draws” keeps the mouse for moving.'],
-    keys: ['I', 'M', 'E'], isNew: true,
+    keys: ['I', 'M', 'E'],
     art: () => el('ga-art ga-row', el('ga-swatches', ...[['#111', 2], ['#d92d20', 3], ['#ffd400', 10], ['#1a56db', 4]].map(([c, w]) => el('ga-sw', h('span', { class: 'ga-dot', style: { background: String(c) } }), h('span', { class: 'ga-stroke', style: { background: String(c), height: `${w}px`, opacity: c === '#ffd400' ? '0.6' : '1' } })))),
       el('ga-cursors', ...['cross', 'dot', 'ring'].map(k => h('span', { class: `ga-cur ${k}` })))),
   },
   {
     id: 'move', title: 'Move around freely', lead: 'Pinch the touchpad, or hold Ctrl and turn the wheel, to zoom right where the pointer is.',
     points: ['Hold the mouse wheel down and move to scroll, or click it once and click again to stop. Hold Space and drag to pan.', 'On a touch screen, one finger moves and two fingers zoom.', 'In Settings, the mouse wheel can zoom without Ctrl.'],
-    isNew: true,
     art: () => el('ga-art', el('ga-zoom', page(line(70), line(85), line(60)), el('ga-pinch', h('span', null), h('span', null)))),
   },
   {
     id: 'pages', title: 'Arrange pages full screen, and start new documents', lead: 'The Pages button opens every page large. Tick pages to rotate, delete or extract them, and drag to reorder.',
     points: ['The round + inserts a PDF, a picture or new pages.', 'Create document makes blank, lined, grid, dotted, graph, Cornell or music paper, in any size.', 'The + beside the document tabs opens a file or creates a document.'],
-    isNew: true,
     art: () => el('ga-art ga-grid', ...Array.from({ length: 6 }, (_, i) => el(`ga-thumb${i === 1 || i === 4 ? ' on' : ''}`, line(70), line(85), line(50))), el('ga-fab', icon('plus', 18))),
   },
   {
     id: 'notes', title: 'Voice notes and bookmarks', lead: 'Record a voice note and pin it to the page. Click it later to play it, skip through it, change the speed or save it.',
     points: ['Voice notes are saved inside the PDF and play again after reopening.', 'Ctrl+B bookmarks the page you are on. The ribbon beside the page number shows it.', 'Bookmarks are saved in the PDF, so other apps show them too.'],
-    keys: ['Ctrl+B', 'Ctrl+Shift+B'], isNew: true,
+    keys: ['Ctrl+B', 'Ctrl+Shift+B'],
     art: () => el('ga-art ga-row', el('ga-player', h('span', { class: 'ga-play' }, icon('play', 14)), h('span', { class: 'ga-bar' }, h('span', null)), h('small', null, '0:04 / 0:12')),
       page(el('ga-ribbon'), line(70), line(85), line(60))),
   },
   {
+    id: 'video', title: 'Explain it on video', lead: 'Insert, then Video note: record yourself, or record the screen while you talk. Watch it back, then click the page to pin it.',
+    points: ['The video is saved inside the PDF, about 9 MB for each minute.', 'Click the pin to watch it here. Other PDF apps list it as an attached file.', 'Pause while recording, or record again, before you keep it.'],
+    isNew: true,
+    art: () => el('ga-art', el('ga-cam', el('ga-face', h('span', null), h('span', null)), el('ga-rec', h('span', null), 'REC'), el('ga-wave', ...Array.from({ length: 9 }, () => h('span', null)))), el('ga-pin', icon('video', 16), 'Pinned to page 3')),
+  },
+  {
+    id: 'buttons', title: 'Buttons, and pages that do things', lead: 'Add a button that plays a note, jumps to a page, opens a website or shows a message. Or choose what happens when a page opens.',
+    points: ['Find both under Insert and Forms. Press the button in Read; double-click it in Edit to change it.', 'A page waits half a second before it acts, so scrolling past sets nothing off.', 'Scripts run only in PDFs you saved on this PC. Other files ask first, and Settings can turn them off.'],
+    isNew: true,
+    art: () => el('ga-art ga-row', page(line(72), line(88), el('ga-press', 'Watch the explanation'), line(60)), el('ga-burst', icon('play', 26), h('span', null), h('span', null)), el('ga-hand', icon('hand', 18))),
+  },
+  {
+    id: 'agents', title: 'Let an AI agent add explanations', lead: 'Ask Claude, or another agent on this PC, to explain a page. Its notes and buttons appear in the open PDF as it works.',
+    points: ['Off until you turn on AI agents in Settings, General and help. The setup line to copy is there too.', 'Everything an agent adds carries an Agent badge, and each change is one Undo.', 'It works only on this PC and in your own Windows account.'],
+    isNew: true,
+    art: () => el('ga-art', el('ga-ask', 'Explain this page with a button'), page(line(70), line(86), el('ga-agent', h('small', null, 'Agent'), line(92), line(74)), line(58))),
+  },
+  {
+    id: 'desk', title: 'Pick up where you left off', lead: 'Your tabs come back in the same order after a restart, at the same page and zoom.',
+    points: ['Temporary ink (Ctrl+I) is for pointing things out. It is never saved.', 'The eraser can take whole strokes or only the part it touches.', 'Ctrl+Tab goes to the last tab you used, like Alt+Tab.'],
+    keys: ['Ctrl+I', 'Ctrl+Tab'], isNew: true,
+    art: () => el('ga-art', el('ga-tabs', ...['Physics', 'Exam', 'Notes'].map(n => h('span', null, n))), page(line(70), line(84), el('ga-ink'), line(66))),
+  },
+  {
     id: 'home', title: 'Collections and recently closed', lead: 'The house button beside the tabs opens Home: your recent files, the documents you closed this week, and your collections.',
     points: ['Put PDFs into collections, such as one per subject. Only a link is kept, never a copy.', 'Recently closed documents reopen at the page you left, for 7 days.', 'Ctrl+Shift+T reopens the last one you closed.'],
-    keys: ['Ctrl+Shift+T'], isNew: true,
+    keys: ['Ctrl+Shift+T'],
     art: () => el('ga-art ga-home', el('ga-nav', ...[['#4f8cf7', 'Physics'], ['#e5534b', 'Exams'], ['#3fb27f', 'Reading']].map(([c, n]) => el('ga-coll', h('span', { class: 'ga-cdot', style: { background: c } }), n))),
       el('ga-list', ...['Chapter 3.pdf', 'Past paper 2025.pdf', 'Lecture notes.pdf'].map(n => el('ga-file', icon('file', 13), n)))),
   },
@@ -124,6 +150,7 @@ export function showGuide(startAt = 0): Promise<void> {
           h('p', { class: 'guide-lead' }, s.lead),
           h('ul', null, ...s.points.map(p => h('li', null, p))),
           s.keys ? el('guide-keys', ...s.keys.map(k => h('span', { class: 'guide-key' }, ...k.split('+').flatMap((part, j) => [j ? '+' : null, h('kbd', null, part)]).filter(Boolean) as Node[]))) : null)));
+      for (const chip of stage.querySelectorAll<HTMLElement>('[data-topic]')) chip.addEventListener('click', () => go(SLIDES.findIndex(x => x.id === chip.dataset.topic)));
       dots.querySelectorAll('.guide-dot').forEach((d, j) => d.classList.toggle('on', j === at));
       back.disabled = at === 0;
       next.textContent = at === SLIDES.length - 1 ? 'Start using Meletiq PDF' : 'Next';

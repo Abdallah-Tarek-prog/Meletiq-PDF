@@ -1,0 +1,40 @@
+name: Windows installer
+
+on:
+  push:
+    branches: [UI_Enhance]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: npm ci
+      - run: dotnet tool install --global vpk --version 1.2.161
+      - name: Build zip and installer
+        run: ./scripts/package-release.ps1
+      - name: Test installation and removal
+        run: ./scripts/test-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Meletiq-PDF-win-x64
+          path: |
+            tests/output/release-*/Meletiq-PDF-win-x64.zip
+            tests/output/release-*/Meletiq-PDF-Setup.exe
+          if-no-files-found: error
+          retention-days: 7

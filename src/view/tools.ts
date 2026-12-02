@@ -2,7 +2,7 @@
 
 import { annotBounds, bendThrough, defaultBend, measureLabel, noteRect, quadsBounds, remapAnnot, segsToSvg, simplify, smoothPath } from '../core/geometry';
 import { annotNode } from './overlay';
-import { FONT_CSS, placeBox, pointsBounds, toPdf, toScreen, uid, viewportFor, type Annot, type FontFamily, type Kind, type PageRef } from '../core/model';
+import { FONT_CSS, placeBox, pointsBounds, toPdf, toScreen, uid, viewportFor, type Annot, type FontFamily, type Kind, type PageRef, type PdfAction } from '../core/model';
 import { fitMarkdown } from '../study/box';
 import { createMarkdownEditor } from '../study/md-editor';
 import { attachAutocorrect } from '../study/autocorrect';
@@ -10,21 +10,24 @@ import { fontCss } from '../study/fonts';
 import { h, reportError, s, safe } from '../ui/dom';
 import { getSettings } from '../core/settings';
 import type { PageView, Viewer } from './viewer';
+import { erasePath } from '../core/ink';
 
 export type Tool =
   | 'hand' | 'highlight' | 'underline' | 'strikeout' | 'squiggly'
-  | 'pen' | 'marker' | 'eraser' | 'text' | 'callout' | 'note' | 'stamp' | 'signature'
+  | 'pen' | 'marker' | 'temporary-ink' | 'eraser' | 'text' | 'callout' | 'note' | 'stamp' | 'signature'
   | 'rect' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'polyline' | 'cloud'
   | 'curve' | 'curve-arrow' | 'double-arrow' | 'control-arrow'
   | 'distance' | 'perimeter' | 'area' | 'link' | 'whiteout' | 'redact' | 'edit-text' | 'snip' | 'crop' | 'crop-image' | 'cert-box' | 'attach'
   | 'markdown' | 'read-picture' | 'multiselect' | 'lasso'
-  | 'field-text' | 'field-check' | 'field-radio' | 'field-dropdown' | 'field-list' | 'field-signature';
+  | 'field-text' | 'field-check' | 'field-radio' | 'field-dropdown' | 'field-list' | 'field-signature' | 'field-button';
 
 export interface ToolStyle { color: string; width: number; opacity: number; fill: string | null; fontSize: number; font?: FontFamily; fontName?: string; bold?: boolean; italic?: boolean; dash?: Annot['dash'] }
 
 const MARKUP = new Set<Tool>(['highlight', 'underline', 'strikeout', 'squiggly']);
-const DRAG_BOX = new Set<Tool>(['rect', 'ellipse', 'whiteout', 'redact', 'link', 'snip', 'read-picture', 'crop', 'crop-image', 'cert-box', 'field-text', 'field-check', 'field-radio', 'field-dropdown', 'field-list', 'field-signature']);
+const DRAG_BOX = new Set<Tool>(['rect', 'ellipse', 'whiteout', 'redact', 'link', 'snip', 'read-picture', 'crop', 'crop-image', 'cert-box', 'field-text', 'field-check', 'field-radio', 'field-dropdown', 'field-list', 'field-signature', 'field-button']);
 const DRAG_LINE = new Set<Tool>(['line', 'arrow', 'distance', 'curve', 'curve-arrow', 'double-arrow']);
+/** Shapes that are often drawn around something else, to frame it. */
+const HOLLOW = new Set<Kind>(['rect', 'ellipse', 'polygon', 'cloud']);
 const MULTI_CLICK = new Set<Tool>(['polygon', 'polyline', 'cloud', 'perimeter', 'area', 'control-arrow']);
 /** Line tools that start out curved; the bend can be changed afterwards by its middle handle. */
 const CURVED = new Set<Tool>(['curve', 'curve-arrow']);
@@ -43,6 +46,7 @@ export const DEFAULT_STYLES: Partial<Record<Tool, Partial<ToolStyle>>> = {
   strikeout: { color: '#d92d20', width: 1.25 },
   squiggly: { color: '#d92d20', width: 1 },
   pen: { color: '#1a56db', width: 1.75 },
+  'temporary-ink': { color: '#d92d20', width: 2.5, opacity: 0.85 },
   marker: { color: '#ffd400', width: 11, opacity: 0.45 },
   text: { color: '#111111', fontSize: 13, width: 0 },
   callout: { color: '#1f2937', fontSize: 12, width: 1, fill: '#ffffff' },
@@ -81,7 +85,9 @@ export interface ToolHooks {
   attachmentAsset?(): Annot['attachment'] | null;
   openAttachment?(a: Annot): void;
   askLink?(): Promise<string | null>;
-  askFieldName?(type: string): Promise<{ name: string; options?: string[] } | null>;
+  askFieldName?(type: string): Promise<{ name: string; options?: string[]; label?: string; action?: PdfAction } | null>;
+  /** Double-click on a button made here: change its caption or what it does. */
+  editButton?(v: PageView, a: Annot): void;
   measure?(): { unit: string; scale: number };
   author?(): string;
 }
@@ -107,7 +113,7 @@ export class Tools {
   private pending = new Set<Promise<unknown>>();
 
   constructor(private viewer: Viewer) {
-    const root = viewer.sizer;
+    const root = viewer.scroller;
     viewer.scroller.addEventListener('contextmenu', e => {
       if (performance.now() < this.noMenuUntil) { e.preventDefault(); e.stopImmediatePropagation(); }
     }, true);
@@ -115,11 +121,23 @@ export class Tools {
       // The same pointer cannot be pressed twice, so a gesture still open for it lost its release
       // (let go outside the window, or swallowed by a dialog). Drop it rather than ignore every
       // press from now on, which made Pan feel stuck and stopped text selection.
-      if (this.gesture && e.pointerId === this.pointerId) this.cancel();
+      if (this.gesture && (e.isPrimary || e.pointerType !== 'touch' || e.pointerId === this.pointerId)) this.cancel();
       if (this.gesture) return;
       safe((ev: PointerEvent) => this.down(ev), 'Drawing')(e);
       this.pointerId = this.gesture ? e.pointerId : null;
     });
+    root.addEventListener('pointerdown', e => {
+      if (this.tool !== 'hand' || e.button !== 0) return;
+      const v = this.viewAt(e); if (!v) return;
+      const [x, y] = this.pdfAt(v, e);
+      const a = [...v.page.annots].reverse().find(a => a.kind === 'highlight' && a.quads?.some(q => {
+        const xs = [q[0], q[2], q[4], q[6]], ys = [q[1], q[3], q[5], q[7]];
+        return x >= Math.min(...xs) && x <= Math.max(...xs) && y >= Math.min(...ys) && y <= Math.max(...ys);
+      }));
+      if (!a) return;
+      const up = (m: PointerEvent) => { window.removeEventListener('pointerup', up); if (m.pointerId === e.pointerId && Math.hypot(m.clientX-e.clientX,m.clientY-e.clientY) < 3) { this.viewer.select(v.page.id,a.id); this.hooks.onSelection?.(); } };
+      window.addEventListener('pointerup', up, { once: true });
+    }, true);
     root.addEventListener('dblclick', e => safe((ev: MouseEvent) => this.dbl(ev), 'Editing')(e));
     const release = (e: PointerEvent) => {
       const g = this.gesture;
@@ -132,7 +150,7 @@ export class Tools {
       if (e.pointerId !== this.pointerId) return;
       // A mouse moving with no button down means the release happened where the page could not
       // hear it. Finish the gesture there, instead of panning or drawing with no button held.
-      if (e.pointerType === 'mouse' && (e.buttons & 1) === 0 && this.gesture) { release(e); return; }
+      if ((e.pointerType === 'mouse' || e.pointerType === 'pen') && e.buttons === 0 && this.gesture) { release(e); return; }
       try { this.gesture?.move(e); } catch (err) { console.error(err); }
     });
     window.addEventListener('pointerup', e => {
@@ -197,6 +215,8 @@ export class Tools {
     let css = 'crosshair';
     if (kind === 'arrow') css = 'default';
     else if (kind === 'none') css = 'none';
+    // The eraser shows a ring as wide as what it removes.
+    else if (this.tool === 'eraser') css = cursorCircle(Math.max(4, Math.min(120, getSettings().eraserSize)), false);
     else if (kind === 'dot') css = cursorCircle(3, true);
     else if (kind === 'size') {
       const st = this.style();
@@ -349,6 +369,7 @@ export class Tools {
       case this.tool === 'lasso': this.startLasso(e, v); return;
       case MARKUP.has(this.tool): this.downMarkup(e, v); return;
       case this.tool === 'pen' || this.tool === 'marker': this.startInk(e, v); return;
+      case this.tool === 'temporary-ink': this.startTemporaryInk(e, v); return;
       case this.tool === 'eraser': this.startEraser(e, v); return;
       case DRAG_BOX.has(this.tool): this.startBox(e, v); return;
       case DRAG_LINE.has(this.tool): this.startLine(e, v); return;
@@ -468,7 +489,7 @@ export class Tools {
       else this.startResize(e, v, handle);
       return;
     }
-    const node = target.closest('[data-id]') as SVGElement | null;
+    const node = this.annotNodeAt(e, v);
     if (!node) {
       if (e.shiftKey) { this.startMarquee(e, v); return; }
       if (this.viewer.selection) { this.viewer.select(null); this.hooks.onSelection?.(); }
@@ -492,7 +513,48 @@ export class Tools {
     this.startMove(e, v, a);
   }
 
+  /**
+   * The object under the pointer. Where objects overlap, an unfilled rectangle, circle or cloud drawn
+   * around something gives way to what is inside it, unless the press is on its outline. So pressing
+   * the words of a framed text box edits the text, not the frame drawn after it.
+   */
+  private annotNodeAt(e: { clientX: number; clientY: number; target: EventTarget | null }, v: PageView): SVGElement | null {
+    const first = (e.target as Element | null)?.closest?.('[data-id]') as SVGElement | null;
+    if (!first) return null;
+    const nodes: SVGElement[] = [];
+    for (const el of document.elementsFromPoint(e.clientX, e.clientY)) {
+      const n = el.closest('[data-id]') as SVGElement | null;
+      if (n && v.annotsG.contains(n) && !nodes.includes(n)) nodes.push(n);
+    }
+    if (nodes.length < 2) return first;
+    const found = nodes.map(n => ({ n, a: v.page.annots.find(x => x.id === n.getAttribute('data-id')) }));
+    const p = this.pdfAt(v, e as PointerEvent);
+    const inside = (a: Annot) => {
+      if (!HOLLOW.has(a.kind) || (a.fill && a.fill !== 'none' && a.fill !== 'transparent')) return false;
+      const [x0, y0, x1, y1] = a.rect;
+      const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+      // Into the shape's own frame, so a turned rectangle is measured along its sides.
+      const t = -((a.angle ?? 0) * Math.PI) / 180;
+      const dx = p[0] - cx, dy = p[1] - cy;
+      const lx = dx * Math.cos(t) - dy * Math.sin(t), ly = dx * Math.sin(t) + dy * Math.cos(t);
+      const rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+      // Within about 8 screen pixels of the outline still counts as the outline.
+      const reach = (a.width || 1) / 2 + 8 / this.viewer.scale;
+      if (a.kind === 'ellipse') {
+        const r = Math.hypot(lx / Math.max(rx, 1e-6), ly / Math.max(ry, 1e-6));
+        return (1 - r) * Math.min(rx, ry) > reach;
+      }
+      return Math.min(rx - Math.abs(lx), ry - Math.abs(ly)) > reach;
+    };
+    const solid = found.find(f => f.a && !inside(f.a));
+    if (solid) return solid.n;
+    // Only frames' insides here, such as nested boxes: the innermost one.
+    const area = (a?: Annot) => (a ? (a.rect[2] - a.rect[0]) * (a.rect[3] - a.rect[1]) : Infinity);
+    return found.reduce((best, f) => (area(f.a) < area(best.a) ? f : best)).n;
+  }
+
   private startGroupMove(e: PointerEvent, v: PageView, annots: Annot[]) {
+    annots = annots.filter(a=>a.kind !== 'highlight'); if (!annots.length) return;
     const start = this.pdfAt(v, e);
     let live: Annot[] = annots;
     let moved = false;
@@ -610,6 +672,7 @@ export class Tools {
   }
 
   private startMove(e: PointerEvent, v: PageView, a: Annot) {
+    if (a.kind === 'highlight') return;
     const start = this.pdfAt(v, e);
     let live: Annot = a;
     let moved = false;
@@ -902,28 +965,60 @@ export class Tools {
 
   private startEraser(e: PointerEvent, v: PageView) {
     e.preventDefault();
+    const session = this.viewer.session!, before = [...v.page.annots], mode = getSettings().eraserMode;
+    const tempBefore = session.temporaryInk.get(v.page.id);
+    let previous = this.pdfAt(v, e), changed = false;
+    let drawn = new Map(v.page.annots.map(a => [a.id, a]));
+    const r = Math.max(1, getSettings().eraserSize / 2) / this.viewer.scale;
+    const erase = (list: Annot[], x: number, y: number) => list.flatMap(a => {
+      if (a.kind !== 'ink' || !a.paths || a.flat) return [a];
+      const radius = r + a.width / 2, b = a.rect;
+      if (x < b[0] - radius || x > b[2] + radius || y < b[1] - radius || y > b[3] + radius) return [a];
+      const paths = a.paths.flatMap(p => erasePath(p, x, y, r + a.width / 2));
+      if (paths.length === a.paths.length && paths.every((p, i) => p === a.paths![i])) return [a];
+      if (mode === 'stroke' || !paths.length) return [];
+      return [{ ...this.adopt(a), paths, rect: pointsBounds(paths.flat(), a.width / 2) }];
+    });
     const hit = (m: { clientX: number; clientY: number }) => {
-      const [x, y] = this.pdfAt(v, m);
-      const r = 6 / this.viewer.scale;
-      for (const a of [...v.page.annots]) {
-        if (a.kind !== 'ink' || !a.paths || a.flat) continue;
-        for (const path of a.paths) {
-          // Measure to each straight piece, because a long straight stroke keeps only its two ends.
-          for (let i = 0; i + 1 < path.length; i += 2) {
-            const x0 = path[i], y0 = path[i + 1];
-            const x1 = path[i + 2] ?? x0, y1 = path[i + 3] ?? y0;
-            const dx = x1 - x0, dy = y1 - y0;
-            const t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy || 1)));
-            if (Math.hypot(x0 + dx * t - x, y0 + dy * t - y) < r + a.width / 2) {
-              this.viewer.session!.removeAnnot(v.page, a);
-              return;
-            }
-          }
-        }
+      let redrawn = false, tempChanged = false;
+      const p = this.pdfAt(v, m), steps = Math.max(1, Math.ceil(Math.hypot(p[0] - previous[0], p[1] - previous[1]) / (r / 2)));
+      for (let i = 1; i <= steps; i++) {
+        const x = previous[0] + (p[0] - previous[0]) * i / steps, y = previous[1] + (p[1] - previous[1]) * i / steps;
+        const next = erase(v.page.annots, x, y);
+        if (next.length !== v.page.annots.length || next.some((a, j) => a !== v.page.annots[j])) { v.page.annots = next; changed = redrawn = true; }
+        const temp = session.temporaryInk.get(v.page.id);
+        if (temp) { const next = erase(temp, x, y); if (next.length !== temp.length || next.some((a, i) => a !== temp[i])) { session.temporaryInk.set(v.page.id, next); tempChanged = true; } }
       }
+      previous = p;
+      if (redrawn) {
+        session.previewErasedInk(v.page, before, v.page.annots);
+        // Busy pages: keep the drawings of untouched strokes and only rebuild the ones that were cut.
+        const old = new Map<string, Element>();
+        for (const node of Array.from(v.annotsG.children)) { const id = node.getAttribute('data-id'); if (id) old.set(id, node); }
+        v.annotsG.replaceChildren(...v.page.annots.map(a => (drawn.get(a.id) === a && old.get(a.id)) || annotNode(a)));
+        drawn = new Map(v.page.annots.map(a => [a.id, a]));
+        this.viewer.drawSelection(v);
+      }
+      if (tempChanged) this.viewer.drawTemporaryInk();
     };
     hit(e);
-    this.gesture = { move: hit, up: () => {}, cancel: () => {} };
+    this.gesture = { move: hit, up: m => { hit(m); if (changed) session.eraseInk(v.page, before, v.page.annots); }, cancel: () => { session.previewErasedInk(v.page, before, before); v.page.annots = before; if (tempBefore) session.temporaryInk.set(v.page.id, tempBefore); else session.temporaryInk.delete(v.page.id); this.viewer.drawAnnots(v); this.viewer.drawTemporaryInk(); } };
+  }
+
+  private startTemporaryInk(e: PointerEvent, v: PageView) {
+    e.preventDefault();
+    const session = this.viewer.session!, stroke = this.base('ink', 'temporary-ink');
+    stroke.paths = [[...this.pdfAt(v, e)]];
+    this.viewer.temporaryPreview = { pageId: v.page.id, stroke };
+    let frame = 0;
+    const draw = () => { frame = 0; this.viewer.drawTemporaryInk(); };
+    const finish = () => { cancelAnimationFrame(frame); this.viewer.temporaryPreview = null; this.viewer.drawTemporaryInk(); };
+    this.viewer.drawTemporaryInk();
+    this.gesture = {
+      move: m => { for (const ev of m.getCoalescedEvents?.().length ? m.getCoalescedEvents() : [m]) stroke.paths![0].push(...this.pdfAt(v, ev)); if (!frame) frame = requestAnimationFrame(draw); },
+      up: () => { stroke.paths = [simplify(stroke.paths![0], 0.25 / this.viewer.scale)]; stroke.rect = pointsBounds(stroke.paths[0],stroke.width/2); session.temporaryInk.set(v.page.id, [...(session.temporaryInk.get(v.page.id) ?? []), stroke]); finish(); },
+      cancel: finish,
+    };
   }
 
   // ---- Boxes ----
@@ -984,7 +1079,7 @@ export class Tools {
       const a = this.base('rect', t);
       a.rect = rect;
       a.color = '#0b57d0';
-      a.field = { type, name: info.name, options: info.options };
+      a.field = { type, name: info.name, options: info.options, ...(type === 'button' ? { label: info.label, action: info.action } : {}) };
       this.add(v, a, 'Add form field');
       this.afterCreate(v, a);
       return;
@@ -1124,11 +1219,13 @@ export class Tools {
     if (!isReadingTool(this.tool)) return;
     const v = this.viewAt(e);
     if (v && (e.target as Element).closest('[data-bend]')) { this.straighten(v); return; }
-    const node = (e.target as Element).closest('[data-id]');
+    const node = v ? this.annotNodeAt(e, v) : null;
     if (!v || !node) return;
     const a = v.page.annots.find(x => x.id === node.getAttribute('data-id'));
     if (!a) return;
+    if (a.kind === 'highlight' && getSettings().lookup) return;
     if (a.kind === 'attachment') this.hooks.openAttachment?.(a);
+    else if (a.field?.type === 'button') this.hooks.editButton?.(v, a);
     else if (a.kind === 'math') this.hooks.editEquation?.(v, a);
     else if (a.kind === 'text' || a.kind === 'callout') this.openEditor(v, a, false);
     else if (a.kind === 'note' || a.kind !== 'image') this.openCommentEditor(v, a);
@@ -1193,8 +1290,8 @@ export class Tools {
     a.contents = file.name;
     a.opacity = 1;
     a.width = 0.75;
-    a.color = file.voice ? '#c9e4ff' : '#ffe066';
-    this.add(v, a, file.voice ? 'Add voice note' : 'Attach file');
+    a.color = file.video ? '#ffd3dc' : file.voice ? '#c9e4ff' : '#ffe066';
+    this.add(v, a, file.video ? 'Add video note' : file.voice ? 'Add voice note' : 'Attach file');
     this.afterCreate(v, a);
   }
 
@@ -1251,6 +1348,12 @@ export class Tools {
     const grow = () => {
       const page = v.el.getBoundingClientRect(), visible = this.viewer.scroller.getBoundingClientRect();
       const editorTop = parseFloat(ta.style.top);
+      const width = Math.max(1, Math.min(Math.max(60, Math.abs(p1[0] - p0[0])), v.el.clientWidth - 4, visible.width - 16));
+      const minLeft = Math.max(2, visible.left - page.left + 8), maxLeft = Math.min(v.el.clientWidth - width - 2, visible.right - page.left - width - 8);
+      ta.style.left = `${Math.max(2, Math.min(Math.max(minLeft, left), maxLeft))}px`;
+      ta.style.width = `${width}px`;
+      ta.style.maxWidth = `${width}px`;
+      ta.style.overflowX = 'hidden';
       const room = Math.max(24, Math.min(v.el.clientHeight - editorTop - 2, visible.bottom - page.top - editorTop - 8));
       ta.style.minHeight = `${Math.min(minimum, room)}px`;
       ta.style.maxHeight = `${room}px`;
@@ -1302,8 +1405,8 @@ export class Tools {
     const grow = () => {
       if (!control?.el.isConnected) return;
       const paper = v.el.getBoundingClientRect(), visible = this.viewer.scroller.getBoundingClientRect();
-      const width = Math.max(180, Math.min(Math.max(340, Math.abs(p1[0]-p0[0])), visible.width-24));
-      const left = Math.max(visible.left-paper.left+8, Math.min(anchor.left, visible.right-paper.left-width-12));
+      const width = Math.max(1, Math.min(Math.max(340, Math.abs(p1[0]-p0[0])), visible.width-24, paper.width-16));
+      const left = Math.max(8, Math.min(Math.max(visible.left-paper.left+8, anchor.left), visible.right-paper.left-width-12, paper.width-width-8));
       const top = Math.max(visible.top-paper.top+8, Math.min(anchor.top, visible.bottom-paper.top-220));
       Object.assign(control.el.style, { left: `${left}px`, top: `${top}px`, width: `${width}px` });
       control.resize(Math.max(160, visible.bottom-paper.top-top-12));
@@ -1339,6 +1442,9 @@ export class Tools {
       style: { left: `${Math.max(p[0], q[0]) + 6}px`, top: `${Math.min(p[1], q[1])}px` },
     });
     v.el.append(ta);
+    const width = Math.max(1, Math.min(220, v.el.clientWidth - 8, this.viewer.scroller.clientWidth - 16));
+    ta.style.width = `${width}px`;
+    ta.style.left = `${Math.max(2, Math.min(Math.max(p[0],q[0])+6, v.el.clientWidth-width-2))}px`;
     ta.addEventListener('input', () => editingSession.markDirty());
     attachAutocorrect(ta);
     ta.focus();
@@ -1395,7 +1501,7 @@ export class Tools {
     const ta = h('textarea', {
       class: 'inline-editor edit-line', value: textA.text, spellcheck: false,
       style: {
-        left: `${x0 - 2}px`, top: `${y0 - 2}px`, width: `${x1 - x0 + 40 * k}px`, height: `${y1 - y0 + 6}px`,
+        left: `${Math.max(2, Math.min(x0 - 2, v.el.clientWidth - Math.min(x1-x0+40*k,v.el.clientWidth-4)-2))}px`, top: `${y0 - 2}px`, width: `${Math.max(1, Math.min(x1 - x0 + 40*k, v.el.clientWidth-4))}px`, height: `${y1 - y0 + 6}px`,
         fontSize: `${textA.fontSize! * k}px`, color: fg, background: bg,
       },
     });

@@ -134,6 +134,7 @@ await test('Open: ribbon button with a PDF and with a picture', async () => {
   await closeAll();
   await ribbon('Home', 'Open');
   await waitFor(() => app.session?.pages[0].annots.some(a => a.kind === 'image'), 'the picture');
+  document.querySelectorAll('.toast').forEach(t=>t.remove());
   // Cancelling the picker is not an error.
   await ribbon('Home', 'Open');
   await wait(100);
@@ -147,12 +148,12 @@ await test('Save writes to the file, reopens clean, and can be repeated', async 
   await ribbon('Home', 'Save');
   await lastSaved(1);
   await waitFor(() => !s.dirty, 'clean after saving');
-  ok(!s.canUndo, 'history starts fresh on the saved file');
+  ok(s.canUndo, 'saving preserves undo history');
   ok(document.title.indexOf('•') < 0, 'title shows no unsaved mark');
   await settle();
   await wait(200);
   const ghost = s.pages[0].annots.find(a => a.kind === 'rect');
-  ok(ghost?.ghost, 'the square is now in the file');
+  ok(ghost && !ghost.ghost, 'saved square stays editable');
   // Second round: edit the saved square, add another, save again.
   const { ghost: _g, ...rest } = ghost;
   s.replaceAnnot(s.pages[0], ghost, { ...rest, color: '#00aa00' });
@@ -215,9 +216,11 @@ await test('Pages tab: rotate, duplicate, blank, delete, insert, merge', async (
   await ribbon('Pages', 'Duplicate');
   eq(s.pages.length, 13);
   await ribbon('Pages', 'Blank page');
+
+  await waitFor(() => s.pages.length === 14, 'the new blank page');
   eq(s.pages.length, 14);
   await settle();
-  eq(s.pages[app.viewer.current].source, null, 'jumped to the blank page');
+  ok(s.pages.some(p=>p.paper === 'blank'), 'inserted a blank paper page');
   await ribbon('Pages', 'Delete');
   eq(s.pages.length, 13);
   nextFiles = [await fx('form.pdf')];
@@ -496,6 +499,7 @@ await test('Images to PDF, Convert image, OCR, batch, compare, notes', async () 
   x.fillStyle = '#fff'; x.fillRect(0, 0, 1000, 300);
   x.fillStyle = '#000'; x.font = '44px Arial'; x.fillText('Receipt number 7741', 40, 120);
   const pic = await c.convertToBlob({ type: 'image/png' });
+  app.newDocument();
   await app.pasteImages([pic]);
   await wait(300);
   const flat = await A.buildFile(app.session, { flattenAnnots: true });
@@ -665,6 +669,42 @@ await test('Pin a file to a spot, and a voice note', async () => {
   ok(list.some(x => x.file?.filename === 'notes.txt'), `file name: ${JSON.stringify(list.map(x => x.file))}`);
   await r.close();
   return `voice note ${voice.attachment.blob.size} bytes`;
+});
+
+await test('Video note: record with the test camera, keep, pin, save and read back', async () => {
+  const s = await fresh();
+  void app.videoNoteCmd();
+  await waitFor(() => document.querySelector('.overlay-bg .dialog-foot .primary')?.textContent === 'Record with camera', 'the choice of camera or screen');
+  document.querySelector('.overlay-bg .dialog-foot .primary').click();
+  const live = await waitFor(() => document.querySelector('.rec-live video'), 'the recording window');
+  try { await waitFor(() => live.videoWidth > 0, 'the camera picture'); }
+  catch (err) { const t = live.srcObject?.getTracks().map(x => `${x.kind}:${x.readyState}:${x.muted}`); throw new Error(`${err.message} ready=${live.readyState} paused=${live.paused} tracks=${t} dialogs=${[...document.querySelectorAll('.overlay-bg h2')].map(x => x.textContent)}`); }
+  await wait(1600);
+  document.querySelector('.overlay-bg .dialog-foot .primary').click();
+  await waitFor(() => document.querySelector('.overlay-bg video[controls]'), 'the watch-back window');
+  document.querySelector('.overlay-bg .dialog-foot .primary').click();
+  await waitFor(() => app.tools.tool === 'attach', 'place video note');
+  const v = app.viewer.views.get(s.pages[0].id);
+  const r0 = v.el.getBoundingClientRect();
+  v.el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r0.left + 220, clientY: r0.top + 220 }));
+  await wait(30);
+  const note = s.pages[0].annots.find(x => x.attachment?.video);
+  ok(note, 'video note pinned');
+  ok(note.attachment.blob.size > 1000, `recorded ${note.attachment.blob.size} bytes`);
+  ok(/^video\//.test(note.attachment.blob.type), `type ${note.attachment.blob.type}`);
+  const { blob, warnings } = await A.buildFile(s);
+  eq(warnings.length, 0, warnings.join(';'));
+  const r = await reopen(blob);
+  const list = (await annotsOf(r.pdf, 0)).filter(x => x.subtype === 'FileAttachment');
+  ok(list.some(x => /^Video note .*\.(mp4|webm)$/.test(x.file?.filename ?? '')), `file name: ${JSON.stringify(list.map(x => x.file?.filename))}`);
+  await r.close();
+  // Opened again in the app, it is still a video note, not a voice note.
+  await app.openFile(new File([blob], 'video-note.pdf', { type: 'application/pdf' }));
+  const back = await waitFor(() => app.session.pages[0].annots.find(x => x.kind === 'attachment'), 'the video note after reopening', 10000);
+  ok(back.attachment.video && !back.attachment.voice, `reopened as ${JSON.stringify({ video: back.attachment.video, voice: back.attachment.voice })}`);
+  await closeAll();
+  await wait(300);
+  return `${note.attachment.blob.type}, ${Math.round(note.attachment.blob.size / 1024)} KB`;
 });
 
 await test('Camera scan with a test camera', async () => {

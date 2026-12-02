@@ -25,8 +25,8 @@ export interface Shortcut {
 
 export const SHORTCUTS: Shortcut[] = [
   // Navigating, as in Xodo
-  { id: 'next-tab', group: 'Navigating', label: 'Next document', icon: 'chevRight', keys: ['Ctrl+Tab'], global: true },
-  { id: 'prev-tab', group: 'Navigating', label: 'Previous document', icon: 'chevLeft', keys: ['Ctrl+Shift+Tab'], global: true },
+  { id: 'next-tab', group: 'Navigating', label: 'Last document used (hold Ctrl, press Tab again to go further back)', icon: 'chevRight', keys: ['Ctrl+Tab'], global: true },
+  { id: 'prev-tab', group: 'Navigating', label: 'Back through recent documents the other way', icon: 'chevLeft', keys: ['Ctrl+Shift+Tab'], global: true },
   { id: 'scroll-up', group: 'Navigating', label: 'Scroll up', icon: 'chevUp', keys: ['Up'], fixed: true },
   { id: 'scroll-down', group: 'Navigating', label: 'Scroll down', icon: 'chevDown', keys: ['Down'], fixed: true },
   { id: 'page-up', group: 'Navigating', label: 'Scroll one page up', icon: 'chevUp', keys: ['PageUp'], fixed: true },
@@ -36,7 +36,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'space-scroll', group: 'Navigating', label: 'Tap to scroll down a screen (Shift+Space goes up). Hold and drag to pan', icon: 'hand', keys: ['Space'], fixed: true, pdfy: true },
   { id: 'first-page', group: 'Navigating', label: 'Go to first page', icon: 'firstPage', keys: ['Home'] },
   { id: 'last-page', group: 'Navigating', label: 'Go to last page', icon: 'lastPage', keys: ['End'] },
-  { id: 'go-to-page', group: 'Navigating', label: 'Go to a page number', icon: 'thumbs', keys: ['Ctrl+G'], global: true, pdfy: true },
+  { id: 'go-to-page', group: 'Navigating', label: 'Go to a page number (when page controls are Hidden: show or hide them)', icon: 'thumbs', keys: ['Ctrl+G'], global: true, pdfy: true },
   { id: 'view-back', group: 'Navigating', label: 'Back to where you were before a jump (link, outline, search, page number)', icon: 'chevLeft', keys: ['Alt+Left'], pdfy: true },
   { id: 'view-forward', group: 'Navigating', label: 'Forward again after going back', icon: 'chevRight', keys: ['Alt+Right'], pdfy: true },
   { id: 'zoom-in', group: 'Navigating', label: 'Zoom in (also Ctrl+mouse wheel)', icon: 'zoomIn', keys: ['Ctrl+Plus', 'Ctrl+Shift+Plus'], global: true },
@@ -59,6 +59,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'stamper', group: 'Annotating', label: 'Stamper (an image)', icon: 'stamper', keys: ['K'] },
   { id: 'signature', group: 'Annotating', label: 'Signature', icon: 'signature', keys: ['S'] },
   { id: 'ink', group: 'Annotating', label: 'Ink (pen)', icon: 'pen', keys: ['I'] },
+  { id: 'temporary-ink', group: 'Annotating', label: 'Temporary ink (screen only, never saved)', icon: 'sparkle', keys: ['Ctrl+I'], pdfy: true },
   { id: 'eraser', group: 'Annotating', label: 'Eraser', icon: 'eraser', keys: ['E'] },
   { id: 'marker', group: 'Annotating', label: 'Marker', icon: 'marker', keys: ['M'] },
   { id: 'textbox', group: 'Annotating', label: 'Text box', icon: 'text', keys: ['T'] },

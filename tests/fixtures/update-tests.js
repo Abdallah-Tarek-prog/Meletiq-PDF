@@ -346,15 +346,15 @@ await test('Zoom: Ctrl+wheel and a touchpad pinch zoom at the pointer, wheel cli
   const sc = app.viewer.scroller, r = sc.getBoundingClientRect();
   const cx = r.left + r.width / 2, cy = r.top + r.height / 3;
   sc.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, ctrlKey: true, clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
-  const afterWheel = app.viewer.scale;
+  const afterWheel = app.viewer.zoomScale ?? app.viewer.scale;
   ok(afterWheel > 1.1, `Ctrl+wheel zoomed in to ${Math.round(afterWheel * 100)}%`);
   for (let i = 0; i < 10; i++) sc.dispatchEvent(new WheelEvent('wheel', { deltaY: -3.5, ctrlKey: true, clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
-  ok(app.viewer.scale > afterWheel * 1.2, `a pinch zooms smoothly too, to ${Math.round(app.viewer.scale * 100)}%`);
+  ok((app.viewer.zoomScale ?? app.viewer.scale) > afterWheel * 1.2, `a pinch zooms smoothly too, to ${Math.round(app.viewer.scale * 100)}%`);
   sc.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
-  const z = app.viewer.scale;
+  const z = app.viewer.zoomScale ?? app.viewer.scale;
   localStorage.setItem('pdfy.settings', JSON.stringify({ wheelZooms: true }));
   sc.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
-  ok(app.viewer.scale < z, 'with “Mouse wheel zooms” on, the wheel alone zooms');
+  ok((app.viewer.zoomScale ?? app.viewer.scale) < z, 'with “Mouse wheel zooms” on, the wheel alone zooms');
   localStorage.removeItem('pdfy.settings');
   app.viewer.setScale(3);
   await wait(300);
@@ -376,6 +376,7 @@ await test('Zoom: Ctrl+wheel and a touchpad pinch zoom at the pointer, wheel cli
   for (let i = 1; i <= 5; i++) { t('pointermove', 11, cx - 40 - i * 12, cy); t('pointermove', 12, cx + 40 + i * 12, cy); }
   t('pointerup', 11, cx - 100, cy);
   t('pointerup', 12, cx + 100, cy);
+  await wait(180);
   ok(app.viewer.scale > z0 * 1.5, `pinch zoomed from ${Math.round(z0 * 100)}% to ${Math.round(app.viewer.scale * 100)}%`);
   eq(s.pages[0].annots.filter(a => a.kind === 'ink').length, 0, 'the pinch drew nothing');
   app.tools.setTool('hand');
@@ -567,10 +568,23 @@ await test('Collections and recently closed: kept as links, old ones forgotten a
 
 // ---- The guide ----
 
-await test('Feature guide: twelve illustrated steps, shown once per update, and from Settings', async () => {
+await test('Feature guide: sixteen illustrated steps, shown once per update, and from Settings', async () => {
   void app.showGuide();
   const g = await until(() => document.querySelector('.guide'), 2000, 'the guide');
-  eq(g.querySelectorAll('.guide-dot').length, 12, 'twelve steps');
+  eq(g.querySelectorAll('.guide-dot').length, 16, 'sixteen steps');
+  // Every picture moves by sliding, growing and fading only, so the guide never makes the page redraw itself.
+  const moved = new Set();
+  for (const d of g.querySelectorAll('.guide-dot')) {
+    d.click();
+    ok(g.querySelector('.guide-visual .ga-art').childElementCount, `${d.title} has a picture`);
+    for (const a of g.getAnimations({ subtree: true })) if (a instanceof CSSAnimation) for (const f of a.effect.getKeyframes()) for (const k of Object.keys(f)) if (!['offset', 'computedOffset', 'easing', 'composite'].includes(k)) moved.add(k);
+    ok(g.querySelector('.guide-visual').scrollWidth <= g.querySelector('.guide-visual').clientWidth + 1, `${d.title} fits its frame`);
+  }
+  ok([...moved].every(k => ['transform', 'opacity'].includes(k)), `only cheap movement, found ${[...moved]}`);
+  g.querySelectorAll('.guide-dot')[0].click();
+  g.querySelector('[data-topic="video"]').click();
+  eq(g.querySelector('.guide-text h2').textContent, 'Explain it on video', 'a topic on the welcome page goes straight to it');
+  g.querySelectorAll('.guide-dot')[0].click();
   ok(g.querySelector('.guide-visual .ga-art'), 'each step has a picture');
   key('ArrowRight', { key: 'ArrowRight' }, document.body);
   eq(g.querySelector('.guide-text h2').textContent, 'Paste a screenshot, then flip its theme', 'arrow keys step through');

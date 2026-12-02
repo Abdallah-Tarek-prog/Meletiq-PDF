@@ -18,6 +18,8 @@ dont don't|cant can't|wont won't|isnt isn't|arent aren't|wasnt wasn't|werent wer
 // "form" and "th" are real or common words; correcting them would do more harm than good.
 delete FIXES.form;
 delete FIXES.th;
+delete FIXES.lightening;
+delete FIXES.therefor;
 
 /** Short words after which a full stop does not end a sentence. */
 const ABBREVIATIONS = new Set(['e.g', 'i.e', 'etc', 'vs', 'dr', 'mr', 'mrs', 'ms', 'prof', 'no', 'fig', 'figs', 'approx', 'cf', 'al', 'st', 'p', 'pp', 'vol', 'ch', 'sec', 'eq', 'eqs', 'ref', 'refs', 'jr', 'sr', 'inc', 'ltd', 'co', 'dept', 'est', 'min', 'max']);
@@ -149,6 +151,23 @@ export function attachAutocorrect(el: HTMLTextAreaElement | HTMLInputElement) {
 export function autocorrectExtension() {
   return Extension.create({
     name: 'autocorrect',
+    addKeyboardShortcuts() {
+      return { Backspace: () => {
+        const plugin = this.editor.state.plugins.find(p => p.spec.isInputRules);
+        const undo = plugin?.getState(this.editor.state) as { transform?: { steps: { slice?: { content?: { textBetween(a: number,b: number): string; size: number } } }[] } } | undefined;
+        if (undo?.transform) {
+          const content = undo.transform.steps[0]?.slice?.content;
+          const corrected = content?.textBetween(0, content.size).trim();
+          // Tiptap restores the original input through its normal undoInputRule command.
+          if (this.editor.commands.undoInputRule()) {
+            const text = this.editor.state.doc.textBetween(0, this.editor.state.selection.from);
+            const word = WORD.exec(text.trimEnd())?.[0]; if (word && corrected) ignoreWord(word);
+            return true;
+          }
+        }
+        return false;
+      } };
+    },
     addInputRules() {
       return [new InputRule({
         find: (text: string) => {

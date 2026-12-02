@@ -106,16 +106,16 @@ await test('Losing focus ends panning so the next drag starts normally', async (
   const page = await openFixture();
   app.setMode('view'); app.tools.setTool('hand');
   const { x, y } = point(page), sc = app.viewer.scroller;
-  pointer('pointerdown', 101, 'mouse', x, y, sc, 1);
+  pointer('pointerdown', 101, 'mouse', x, y, sc);
   pointer('pointermove', 101, 'mouse', x, y - 30);
   window.dispatchEvent(new Event('blur'));
   const before = sc.scrollTop;
   pointer('pointermove', 101, 'mouse', x, y - 100);
   check(sc.scrollTop === before, 'the stale drag continued after the window lost focus');
   check(!sc.classList.contains('panning'), 'the panning cursor stayed active');
-  pointer('pointerdown', 102, 'mouse', x, y, sc, 1);
+  pointer('pointerdown', 102, 'mouse', x, y, sc);
   pointer('pointermove', 102, 'mouse', x, y - 20);
-  pointer('pointerup', 102, 'mouse', x, y - 20, window, 1);
+  pointer('pointerup', 102, 'mouse', x, y - 20, window);
   check(Math.abs(sc.scrollTop - before - 20) < 3, 'the next drag did not work');
 });
 

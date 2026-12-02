@@ -12,6 +12,9 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        if (InstallerHooks.TryHandle(args)) return;
+        args = args.Where(a => a != "--veloapp-firstrun").ToArray();
+        if (args.FirstOrDefault() == "--mcp") { AgentMcp.Run(DataDir); return; }
         if (AppUpdater.TryApply(args)) return;
         ShellIdentity.SetProcess();
         if (args.FirstOrDefault() == "--repair-taskbar") { ShellIdentity.RepairShortcuts(); return; }
@@ -86,6 +89,7 @@ internal sealed partial class MainForm : Form
         }
         Shown += async (_, _) =>
         {
+            StartAgents();
             SingleInstance.Listen(paths => BeginInvoke(() => OpenFromOtherLaunch(paths)));
             await StartAsync();
         };
@@ -290,11 +294,13 @@ internal sealed partial class MainForm : Form
         {
             case CoreWebView2ProcessFailedKind.BrowserProcessExited:
                 // The whole engine went away, so the control must be rebuilt.
+                ResetAgentRequests();
                 _pageReady = false;
                 await RebuildAsync();
                 break;
             case CoreWebView2ProcessFailedKind.RenderProcessExited:
             case CoreWebView2ProcessFailedKind.RenderProcessUnresponsive:
+                ResetAgentRequests();
                 _pageReady = false;
                 _web.CoreWebView2.Reload();
                 break;
@@ -329,6 +335,10 @@ internal sealed partial class MainForm : Form
             var type = doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() : null;
             switch (type)
             {
+                case "agent-settings":
+                case "agent-reply":
+                    AgentMessage(e, doc.RootElement);
+                    break;
                 case "ready":
                     _pageReady = true;
                     SampleMemory();

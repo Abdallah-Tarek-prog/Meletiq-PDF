@@ -106,8 +106,14 @@ internal static class UpdatePackage
             if (Directory.Exists(backup))
             {
                 if ((File.GetAttributes(backup) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Linked backup folder.");
-                Directory.Delete(backup, true);
+                // A connected AI agent can keep the older program running. Its folder is then left
+                // for a later update to clear, and this update uses a new one.
+                try { Directory.Delete(backup, true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                { backup = Path.Combine(installation, ".previous-release-" + Guid.NewGuid().ToString("N")); }
             }
+            foreach (var old in Directory.GetDirectories(installation, ".previous-release-*"))
+                try { Directory.Delete(old, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             Directory.CreateDirectory(backup);
             foreach (var name in Roots)
             {

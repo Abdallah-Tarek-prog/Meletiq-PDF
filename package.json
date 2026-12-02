@@ -1,6 +1,6 @@
 {
   "name": "pdfy",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "Meletiq PDF: a fast, crash-resistant PDF editor with image theme conversion",
@@ -9,7 +9,9 @@
     "watch": "node build.mjs --watch",
     "serve": "node serve.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node tests/run.mjs"
+    "test": "node tests/run.mjs && node tests/owner-batch-run.mjs",
+    "test:unit": "node tests/run.mjs",
+    "test:browser": "node tests/owner-batch-run.mjs"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",

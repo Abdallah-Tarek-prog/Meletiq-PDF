@@ -50,9 +50,11 @@ export class PdfOpenError extends Error {
 export type AskPassword = (retry: boolean) => Promise<string | null>;
 
 /** Opens a PDF. Every failure becomes a clear message instead of a crash. */
-export async function openPdf(blob: Blob, askPassword?: AskPassword): Promise<OpenedPdf> {
+export async function openPdf(blob: Blob, askPassword?: AskPassword, signal?: AbortSignal): Promise<OpenedPdf> {
   if (blob.size === 0) throw new PdfOpenError('This file is empty.', 'empty');
   const task = getDocument({ ...BASE_OPTIONS, range: new BlobTransport(blob) } as Parameters<typeof getDocument>[0]);
+  const abort = () => { void task.destroy(); };
+  signal?.addEventListener('abort', abort, { once:true });
   let password: string | undefined;
   let cancelled = false;
   task.onPassword = async (update: (pw: string) => void, reason: number) => {
@@ -63,8 +65,9 @@ export async function openPdf(blob: Blob, askPassword?: AskPassword): Promise<Op
   };
   try {
     const pdf = await task.promise;
-    return { pdf, password, close: () => shutDown(task) };
+    return { pdf, password, close: () => { signal?.removeEventListener('abort',abort); return shutDown(task); } };
   } catch (err) {
+    signal?.removeEventListener('abort',abort);
     void task.destroy();
     if (cancelled) throw new PdfOpenError('Opening was cancelled.', 'password-cancelled');
     const name = (err as Error)?.name ?? '';

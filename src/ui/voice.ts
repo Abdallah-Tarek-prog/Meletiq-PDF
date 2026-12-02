@@ -9,6 +9,49 @@ const clock = (s: number) => {
   return `${m}:${String(r).padStart(2, '0')}`;
 };
 
+/**
+ * The pulsing microphone, clock and state line shown while recording. Kept cheap on purpose: the
+ * halo only grows and fades (which the graphics card does on its own, without redrawing the
+ * window), it is updated 25 times a second and only when the sound level really changes,
+ * and the clock text changes once a second.
+ */
+export function recordingMeter(analyser: AnalyserNode, levels: Uint8Array, live: () => boolean, glyph = 'mic') {
+  const halo = h('div', { class: 'rec-halo' });
+  const ring = h('div', { class: 'rec-ring' }, halo, h('div', { class: 'rec-core' }, icon(glyph, 30)));
+  const time = h('div', { class: 'rec-time' }, '0:00');
+  const state = h('div', { class: 'rec-state' }, h('span', { class: 'rec-dot' }), h('span', null, 'Recording'));
+  const el = h('div', { class: 'rec-meter' }, ring, time, state);
+  let elapsed = 0, last = performance.now(), shown = -1, level = 0, drawn = -1;
+  // A timer, not every screen frame: a 165 Hz screen would otherwise wake the app 165 times a second.
+  const tick = () => {
+    const now = performance.now();
+    const on = live();
+    if (on) elapsed += now - last;
+    last = now;
+    const secs = Math.floor(elapsed / 1000);
+    if (secs !== shown) { shown = secs; time.textContent = clock(secs); }
+    let target = 0;
+    if (on) {
+      analyser.getByteTimeDomainData(levels as Uint8Array<ArrayBuffer>);
+      // Loudness (root mean square) moves more evenly than the single highest sample.
+      let sum = 0;
+      for (let i = 0; i < levels.length; i++) { const d = levels[i] - 128; sum += d * d; }
+      target = Math.min(1, Math.sqrt(sum / levels.length) / 28);
+    }
+    // Rises at once with the voice, settles back gently, so it never flickers.
+    level = target > level ? level + (target - level) * 0.6 : level * 0.82;
+    const q = Math.round(level * 50) / 50;
+    if (q !== drawn) { drawn = q; halo.style.transform = `scale(${(1 + q * 0.55).toFixed(3)})`; halo.style.opacity = (0.35 + q * 0.5).toFixed(2); }
+  };
+  const timer = setInterval(tick, 40);
+  return {
+    el,
+    get elapsed() { return elapsed; },
+    setState(text: string) { state.lastElementChild!.textContent = text; el.classList.toggle('paused', text !== 'Recording'); },
+    stop() { clearInterval(timer); },
+  };
+}
+
 /** Records from the microphone. Returns the recording, or null if cancelled. */
 export async function recordVoice(): Promise<Blob | null> {
   let stream: MediaStream;
@@ -27,7 +70,7 @@ export async function recordVoice(): Promise<Blob | null> {
   try {
     audio = new AudioContext();
     analyser = audio.createAnalyser();
-    analyser.fftSize = 512;
+    analyser.fftSize = 256;
     audio.createMediaStreamSource(stream).connect(analyser);
     const type = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'].find(t => MediaRecorder.isTypeSupported?.(t)) ?? '';
     rec = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
@@ -41,32 +84,17 @@ export async function recordVoice(): Promise<Blob | null> {
   }
   const levels = new Uint8Array(analyser.fftSize);
 
-  const time = h('div', { class: 'rec-time' }, '0:00');
-  const ring = h('div', { class: 'rec-ring' }, icon('mic', 30));
-  const state = h('div', { class: 'rec-state' }, 'Recording');
+  const meter = recordingMeter(analyser, levels, () => rec.state === 'recording');
   const pauseBtn = h('button', { class: 'btn' }, 'Pause');
-  const body = h('div', { class: 'rec-box' }, ring, time, state, h('div', { class: 'rec-actions' }, pauseBtn));
-
-  let elapsed = 0, last = performance.now(), raf = 0;
-  const tick = () => {
-    const now = performance.now();
-    if (rec.state === 'recording') elapsed += now - last;
-    last = now;
-    time.textContent = clock(elapsed / 1000);
-    analyser.getByteTimeDomainData(levels);
-    let peak = 0;
-    for (const v of levels) peak = Math.max(peak, Math.abs(v - 128));
-    ring.style.setProperty('--level', String(rec.state === 'recording' ? Math.min(1, peak / 64) : 0));
-    raf = requestAnimationFrame(tick);
-  };
-  tick();
+  const body = h('div', { class: 'rec-box' }, meter.el, h('div', { class: 'rec-actions' }, pauseBtn));
+  const elapsed = () => meter.elapsed;
   pauseBtn.addEventListener('click', () => {
-    if (rec.state === 'recording') { rec.pause(); pauseBtn.textContent = 'Resume'; state.textContent = 'Paused'; }
-    else if (rec.state === 'paused') { rec.resume(); pauseBtn.textContent = 'Pause'; state.textContent = 'Recording'; }
+    if (rec.state === 'recording') { rec.pause(); pauseBtn.textContent = 'Resume'; meter.setState('Paused'); }
+    else if (rec.state === 'paused') { rec.resume(); pauseBtn.textContent = 'Pause'; meter.setState('Recording'); }
   });
 
   const keep = await openDialog('Voice note', body, [{ label: 'Cancel', value: false }, { label: 'Stop', value: true, primary: true }], false);
-  cancelAnimationFrame(raf);
+  meter.stop();
   if (rec.state !== 'inactive') rec.stop();
   await ended;
   releaseMicrophone();
@@ -77,7 +105,7 @@ export async function recordVoice(): Promise<Blob | null> {
   const url = URL.createObjectURL(blob);
   try {
     const player = h('audio', { controls: true, src: url, class: 'rec-preview' });
-    const choice = await openDialog<'keep' | 'again' | 'cancel'>('Keep this voice note?', h('div', { class: 'rec-box' }, player, h('p', { class: 'muted' }, `${clock(elapsed / 1000)} recorded.`)),
+    const choice = await openDialog<'keep' | 'again' | 'cancel'>('Keep this voice note?', h('div', { class: 'rec-box' }, player, h('p', { class: 'muted' }, `${clock(elapsed() / 1000)} recorded.`)),
       [{ label: 'Discard', value: 'cancel' }, { label: 'Record again', value: 'again' }, { label: 'Keep', value: 'keep', primary: true }], 'cancel');
     player.pause();
     if (choice === 'again') return recordVoice();

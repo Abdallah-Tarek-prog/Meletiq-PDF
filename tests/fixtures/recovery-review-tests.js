@@ -49,11 +49,12 @@ await test('Editing two documents within the debounce saves both recovery journa
 
 await test('Recovered deleted and replaced imported annotations do not regain ghosts', async () => {
   await closeAll();
-  const file = new File([await (await fetch('/fixtures/annotated.pdf')).blob()], 'Imported annotations.pdf', { type: 'application/pdf' });
+  const seed=new A.Session('Fixture'); seed.pages=[seed.blankPage()]; seed.addAnnots(seed.pages[0],[rectangle('one'),{...rectangle('two'),rect:[200,400,270,450]}]); const bytes=await A.buildFile(seed); await seed.close();
+  const file = new File([bytes.blob], 'Imported annotations.pdf', { type: 'application/pdf' });
   await app.openFile(file);
   const original = app.session, page = original.pages[0];
-  await until(() => page.annots.filter(a => a.ghost).length >= 2, 'imported annotations');
-  const [deleted, replaced] = page.annots.filter(a => a.ghost && a.kind !== 'attachment');
+  await until(() => page.annots.filter(a => a.importedFrom).length >= 2, 'imported annotations');
+  const [deleted, replaced] = page.annots.filter(a => a.importedFrom && a.kind !== 'attachment');
   ok(deleted && replaced, 'the fixture has two ordinary imported annotations');
   original.removeAnnot(page, deleted);
   const { ghost, ...edited } = replaced;

@@ -1,6 +1,6 @@
 // Small local server for development and testing. The installed app does not use it.
 import { createServer } from 'node:http';
-import { createReadStream, createWriteStream, mkdirSync, statSync } from 'node:fs';
+import { createReadStream, createWriteStream, mkdirSync, statSync, existsSync } from 'node:fs';
 import { basename, extname, join, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -36,6 +36,11 @@ createServer((req, res) => {
   const safe = normalize(path).replace(/^([/\\])+/, '');
   const base = safe.startsWith('fixtures') ? extra : root;
   let file = join(base, safe.startsWith('fixtures') ? safe.slice(9) : (safe || 'index.html'));
+  // Tests can compare HEAD's bundles/CSS while sharing the existing vendor assets.
+  if (base === root && process.env.PDFY_WEB_OVERRIDE) {
+    const candidate = join(process.env.PDFY_WEB_OVERRIDE, safe || 'index.html');
+    if (existsSync(candidate)) file = candidate;
+  }
   if (safe.startsWith('sysfonts')) file = join(process.env.WINDIR ?? 'C:/Windows', 'Fonts', basename(safe));
   if (safe.startsWith('corpus') && process.env.CORPUS_DIR) file = join(process.env.CORPUS_DIR, basename(safe));
   try {

@@ -30,6 +30,8 @@ async function copyStatic() {
   await cp('public', out, { recursive: true });
   const pdfjs = 'node_modules/pdfjs-dist';
   await cp(`${pdfjs}/build/pdf.worker.min.mjs`, `${out}/vendor/pdf.worker.min.mjs`);
+  // The script engine for PDFs with buttons, page actions and form calculations. Loaded only when needed.
+  await cp(`${pdfjs}/build/pdf.sandbox.min.mjs`, `${out}/vendor/pdf.sandbox.min.mjs`);
   for (const d of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) await cp(`${pdfjs}/${d}`, `${out}/vendor/${d}`, { recursive: true });
   await cp('vendor-ocr', `${out}/vendor/ocr`, { recursive: true, force: true }).catch(() => {});
   await cp('vendor-extra', `${out}/vendor/extra`, { recursive: true, force: true }).catch(() => {});

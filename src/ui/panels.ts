@@ -496,11 +496,11 @@ class CommentsPanel implements Panel {
     return h('div', { class: 'comment', role: 'button', tabindex: 0, onclick: open },
       h('div', { class: 'comment-head' },
         h('span', { class: 'swatch', style: { background: a.color } }),
-        h('strong', null, a.attachment?.voice ? 'Voice note' : KIND_NAMES[a.kind] ?? a.kind),
+        h('strong', null, a.attachment?.video ? 'Video note' : a.attachment?.voice ? 'Voice note' : KIND_NAMES[a.kind] ?? a.kind),
         a.kind === 'attachment' ? h('button', {
-          class: 'icon-btn small', title: a.attachment?.voice ? 'Play' : 'Open', 'aria-label': a.attachment?.voice ? 'Play the voice note' : 'Open the file',
+          class: 'icon-btn small', title: a.attachment?.voice || a.attachment?.video ? 'Play' : 'Open', 'aria-label': a.attachment?.video ? 'Play the video note' : a.attachment?.voice ? 'Play the voice note' : 'Open the file',
           onclick: (e: Event) => { e.stopPropagation(); open(); requestAnimationFrame(() => this.app.openAttachment(a)); },
-        }, icon(a.attachment?.voice ? 'play' : 'attach', 13)) : null,
+        }, icon(a.attachment?.voice || a.attachment?.video ? 'play' : 'attach', 13)) : null,
         h('span', { class: 'muted' }, `Page ${index + 1}`),
         h('button', {
           class: 'icon-btn small', title: 'Delete', 'aria-label': 'Delete',

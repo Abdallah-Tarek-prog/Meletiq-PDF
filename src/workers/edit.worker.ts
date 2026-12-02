@@ -6,13 +6,14 @@ import {
   PDFDocument, PDFName, PDFArray, PDFDict, PDFRef, PDFNumber, PDFHexString, PDFString, PDFRawStream, PDFStream,
   PDFFont, PDFPage, StandardFonts, PDFRadioGroup,
   PDFContext, PDFInvalidObject, TextRenderingMode,
-  degrees, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject,
+  degrees, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject,
   beginText, endText, setFontAndSize, setTextRenderingMode, setCharacterSqueeze, setTextMatrix, showText,
 } from '@cantoo/pdf-lib';
 import * as fontkit from '@cantoo/fontkit';
 import { unzlibSync } from 'fflate';
 import { shapeOf, segsToPdf, measureLabel, calloutLeader, annotBounds, clampLines, dashPattern, headsOf, sampleCurve, visibleLines } from '../core/geometry';
-import type { BuildOptions, FontFamily, SaveAnnot, SavePage } from '../core/model';
+import type { BuildOptions, FontFamily, PdfAction, SaveAnnot, SavePage } from '../core/model';
+import { actionToJs } from '../core/actions';
 
 export interface SourceInput { id: string; blob: Blob; password?: string; pages?: number }
 
@@ -176,7 +177,8 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
   const orderChanged = final.length !== originals.length || final.some((p, i) => p !== originals[i]);
   if (orderChanged) rewritePageTree(doc, final, originals);
 
-  // 2. Page level edits.
+  // 2. Page level edits. Buttons that go to a page need every page's final place first.
+  finalPages = final;
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
     const page = final[i];
@@ -194,6 +196,7 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
         await addAnnot(doc, page, a, fonts, options);
       }
       if (p.hiddenText?.length) await drawHiddenText(page, p.hiddenText, fonts);
+      if (p.openAction !== undefined) setPageOpen(doc, page, p.openAction);
     }
     if (i % 25 === 0) progress(0.3 + (i / pages.length) * 0.4);
   }
@@ -213,6 +216,10 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
     if (m.author !== undefined) doc.setAuthor(m.author);
     if (m.subject !== undefined) doc.setSubject(m.subject);
     if (m.keywords !== undefined) doc.setKeywords(m.keywords.split(',').map(s => s.trim()).filter(Boolean));
+  }
+  if (pages.some(p => p.paper || p.background)) {
+    const ref = doc.context.trailerInfo.Info ??= doc.context.register(doc.context.obj({}));
+    doc.context.lookup(ref, PDFDict).set(N('MeletiqPapers'), PDFString.of(JSON.stringify(pages.map(p => ({ paper: p.paper, background: p.background })))));
   }
   if (options.stripMetadata) stripMetadata(doc);
   if (options.bookmarks) addBookmarks(doc, final, options.bookmarks);
@@ -828,11 +835,52 @@ function addThread(doc: PDFDocument, page: PDFPage, a: SaveAnnot, parent: PDFRef
 }
 
 /** A file pinned to a spot on the page. Other PDF apps show it as a paperclip they can open. */
+/** The pages of the file being built, in their final order. */
+let finalPages: PDFPage[] = [];
+
+/** A script action, readable by Acrobat, pdf.js and this app. */
+function jsAction(doc: PDFDocument, js: string): PDFDict {
+  const d = doc.context.obj({ S: 'JavaScript' }) as unknown as PDFDict;
+  d.set(N('JS'), PDFHexString.fromText(js));
+  return d;
+}
+
+/**
+ * What a button does. Going to a page and opening a link use the plain PDF actions every app
+ * understands, even with scripts off. Playing a file and showing a message are short scripts.
+ */
+function actionDict(doc: PDFDocument, a: PdfAction): PDFDict {
+  if (a.kind === 'page') {
+    const target = finalPages[a.page - 1];
+    if (target) return doc.context.obj({ S: 'GoTo', D: [target.ref, 'Fit'] }) as unknown as PDFDict;
+  }
+  if (a.kind === 'url') {
+    const d = doc.context.obj({ S: 'URI' }) as unknown as PDFDict;
+    d.set(N('URI'), PDFString.of(a.url));
+    return d;
+  }
+  return jsAction(doc, actionToJs(a));
+}
+
+/** What happens when the page is shown, as the page's own "open" script. Null removes it. */
+function setPageOpen(doc: PDFDocument, page: PDFPage, a: PdfAction | null) {
+  let aa = page.node.lookupMaybe(N('AA'), PDFDict);
+  if (!a) {
+    aa?.delete(N('O'));
+    if (aa && !aa.keys().length) page.node.delete(N('AA'));
+    return;
+  }
+  if (!aa) { aa = doc.context.obj({}) as unknown as PDFDict; page.node.set(N('AA'), aa); }
+  aa.set(N('O'), jsAction(doc, actionToJs(a)));
+}
+
 function addFileNote(doc: PDFDocument, page: PDFPage, a: SaveAnnot) {
   const ctx = doc.context;
   const bytes = new Uint8Array(a.attachmentBytes!);
   const name = a.attachment?.name ?? 'attachment';
-  const file = ctx.register(ctx.flateStream(bytes, {
+  // Sound and video are already compressed: squeezing them again only costs time.
+  const media = /^(audio|video)\//.test(a.attachment?.mime ?? '') || !!a.attachment?.voice || !!a.attachment?.video;
+  const file = ctx.register((media ? ctx.stream.bind(ctx) : ctx.flateStream.bind(ctx))(bytes, {
     Type: 'EmbeddedFile', Subtype: a.attachment?.mime ? N(a.attachment.mime.replace('/', '#2F').split(';')[0]) : undefined,
     Params: { Size: bytes.length, ModDate: PDFString.fromDate(new Date()) },
   } as never));
@@ -936,6 +984,27 @@ async function addField(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
       l.addToPage(page, box);
       const chosen = Array.isArray(value) ? value.filter(x => options.includes(x)) : [];
       if (chosen.length) { l.select(chosen); await drawAnswer(doc, fonts, f => l.updateAppearances(f), chosen.join(' ')); }
+      break;
+    }
+    case 'button': {
+      const b = form.createButton(name);
+      const label = (f.label || 'Button') + (a.author?.startsWith('Agent: ') ? ' [Agent]' : '');
+      const look = { ...box, textColor: rgb(0.04, 0.24, 0.57), backgroundColor: rgb(0.91, 0.94, 1), borderColor: rgb(0.04, 0.34, 0.82), borderWidth: 1 };
+      try {
+        b.addToPage(label, page, look);
+      } catch {
+        // A caption the standard font cannot write, such as Arabic, is drawn with a font from this PC.
+        b.addToPage(' ', page, look);
+        const mk = b.acroField.getWidgets()[0].dict.lookupMaybe(N('MK'), PDFDict);
+        mk?.set(N('CA'), PDFHexString.fromText(label));
+        await drawAnswer(doc, fonts, font => b.updateAppearances(font), label);
+      }
+      // Its caption doubles as the tooltip, and lets this app show the caption again.
+      const widget = b.acroField.getWidgets()[0].dict;
+      const tooltip = a.author?.startsWith('Agent: ') ? `${label} [${a.author}]` : label;
+      b.acroField.dict.set(N('TU'), PDFHexString.fromText(tooltip));
+      widget.set(N('TU'), PDFHexString.fromText(tooltip));
+      if (f.action) widget.set(N('A'), actionDict(doc, f.action));
       break;
     }
     case 'signature': {

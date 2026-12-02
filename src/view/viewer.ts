@@ -8,11 +8,14 @@ import { h, s } from '../ui/dom';
 import { annotNode, selectionNode } from './overlay';
 import { buildOwnFields, buildWidgets, loadGhosts } from './widgets';
 import { TextLayer } from 'pdfjs-dist';
+import { getSettings } from '../core/settings';
+import { segsToSvg, smoothPath } from '../core/geometry';
+import type { TextContent, TextItem } from 'pdfjs-dist/types/src/display/api';
 
 const GAP = 14;
 const MAX_CANVAS_PIXELS = 12_000_000; // About 48 MB for one page. Above this, a detail view takes over.
 const MAX_DETAIL_PIXELS = 10_000_000;
-const OVERSCAN_ROWS = 1;
+const SCROLL_WINDOW = 4_000_000;
 
 export type LayoutMode = 'continuous' | 'facing' | 'single';
 export type FitMode = 'width' | 'page' | 'none';
@@ -45,6 +48,9 @@ export class PageView {
   textLayer: TextLayer | null = null;
   widgetsLoaded = false;
   task: RenderHandle | null = null;
+  detailTask: RenderHandle | null = null;
+  temporary: HTMLCanvasElement | null = null;
+  temporaryCache: { canvas: OffscreenCanvas; strokes: Annot[]; key: string } | null = null;
   failed = false;
   vp!: Viewport;
 
@@ -62,6 +68,10 @@ export class PageView {
   }
 
   dispose() {
+    if (this.temporary) this.temporary.width = this.temporary.height = 0;
+    if (this.temporaryCache) this.temporaryCache.canvas.width = this.temporaryCache.canvas.height = 0;
+    this.temporaryCache = null;
+    this.detailTask?.cancel();
     this.task?.cancel();
     this.task = null;
     this.releaseCanvas();
@@ -137,6 +147,8 @@ function guardTextSelection() {
 export interface ViewerHooks {
   onScale?(scale: number): void;
   onPage?(index: number): void;
+  /** A document has just been put on screen, at this page. */
+  onShown?(session: Session, index: number): void;
   onMounted?(v: PageView): void;
   drawMatches?(v: PageView): void;
 }
@@ -155,6 +167,25 @@ export class Viewer {
   bottomInset = 56;
   selection: { pageId: string; annotId: string } | null = null;
   hooks: ViewerHooks = {};
+  private originY = 0;
+  private totalHeight = 0;
+  private layoutWidth = 0;
+  private settling = false;
+  logicalTop() { return this.originY + this.scroller.scrollTop; }
+  setLogicalTop(top: number) {
+    top = Math.max(0, Math.min(top, Math.max(0, this.totalHeight - this.scroller.clientHeight)));
+    const old = this.originY;
+    if (this.totalHeight <= SCROLL_WINDOW) this.originY = 0;
+    else if (top < old + SCROLL_WINDOW / 4 || top > old + SCROLL_WINDOW * 3 / 4)
+      this.originY = Math.max(0, Math.min(top - SCROLL_WINDOW / 2, this.totalHeight - SCROLL_WINDOW));
+    if (old !== this.originY) for (const v of this.views.values()) {
+      const index = this.session?.pages.indexOf(v.page) ?? -1;
+      if (index >= 0) v.el.style.top = `${this.pageBox(index).y}px`;
+    }
+    // Writing the same position again cancels a smooth scroll (Space, Page Down), so only write real changes.
+    const want = top - this.originY;
+    if (old !== this.originY || Math.abs(this.scroller.scrollTop - want) >= 0.5) this.scroller.scrollTop = want;
+  }
   private frame = 0;
   private rendering: PageView | null = null;
   private rerenderTimer = 0;
@@ -162,11 +193,16 @@ export class Viewer {
   private off: (() => void) | null = null;
   private ro: ResizeObserver;
   private sizeLoader = 0;
+  private zoomPreview: { scale: number; x: number; y: number; ox: number; oy: number } | null = null;
+  private zoomTimer = 0;
+  private scaleLimit: { pages: PageRef[]; layout: LayoutMode; limit: number } | null = null;
   constructor(host: HTMLElement, private tabStates = new WeakMap<Session, TabViewState>()) {
     this.scroller = host;
     this.sizer = h('div', { class: 'sizer' });
     host.append(this.sizer);
     host.addEventListener('scroll', () => this.schedule(), { passive: true });
+    // The wheel or a click takes over from a glide straight away.
+    for (const type of ['wheel', 'pointerdown', 'touchstart']) host.addEventListener(type, () => this.stopGlide(), { passive: true });
     this.ro = new ResizeObserver(() => { if (this.session) this.relayout(true); });
     this.ro.observe(host);
     guardTextSelection();
@@ -174,9 +210,10 @@ export class Viewer {
   }
 
   attach(session: Session | null) {
+    this.finishZoom();
     if (this.session) {
       this.tabStates.set(this.session, {
-        page: this.current, top: this.scroller.scrollTop, left: this.scroller.scrollLeft,
+        page: this.current, top: this.logicalTop(), left: this.scroller.scrollLeft,
         scale: this.scale, fit: this.fit, layout: this.layout,
       });
     }
@@ -193,14 +230,16 @@ export class Viewer {
     this.rows = [];
     this.rowOf = [];
     this.selection = null;
+    this.originY = 0; this.totalHeight = 0;
     this.scroller.scrollTop = 0;
     this.scroller.scrollLeft = 0;
     if (session) {
-      if (saved) { this.scale = saved.scale; this.fit = saved.fit; this.layout = saved.layout; }
+      if (saved) { this.scale = this.safeScale(saved.scale); this.fit = saved.fit; this.layout = saved.layout; }
       this.off = session.on(c => this.onChange(c));
       this.relayout(true);
-      if (saved) { this.scroller.scrollTop = saved.top; this.scroller.scrollLeft = saved.left; }
+      if (saved) { this.setLogicalTop(saved.top); this.scroller.scrollLeft = saved.left; }
       this.startSizeLoader();
+      this.hooks.onShown?.(session, this.current);
     } else {
       this.rows = [];
       this.sizer.style.height = '0';
@@ -211,6 +250,86 @@ export class Viewer {
     for (const v of this.views.values()) v.dispose();
     this.views.clear();
     this.rendering = null;
+  }
+
+  viewState(): TabViewState {
+    return { page: this.current, top: this.logicalTop(), left: this.scroller.scrollLeft, scale: this.scale, fit: this.fit, layout: this.layout };
+  }
+
+  restoreView(state: TabViewState) {
+    if (!this.session) return;
+    this.current = Math.max(0, Math.min(this.session.pages.length - 1, state.page));
+    this.layout = state.layout; this.fit = state.fit; this.scale = this.safeScale(state.scale);
+    this.relayout(true); this.setLogicalTop(state.top); this.scroller.scrollLeft = state.left;
+    this.hooks.onScale?.(this.scale); this.hooks.onPage?.(this.current); this.schedule();
+  }
+
+  /** A geometric answer, independent of the last scroll animation frame or stale pointer target. */
+  pasteTarget(pointer: { x: number; y: number } | null): { page: PageRef; point: [number, number] } | null {
+    this.finishZoom();
+    if (!this.session || !this.rows.length) return null;
+    const host = this.scroller.getBoundingClientRect();
+    let best: { page: PageRef; point: [number, number] } | null = null, area = -1;
+    const top = this.scroller.scrollTop, left = this.scroller.scrollLeft;
+    for (const row of this.rows) for (const item of row.pages) {
+      if (this.layout === 'single' && item.index !== this.current) continue;
+      const b = this.pageBox(item.index);
+      const x0 = Math.max(host.left, host.left + b.x - left), y0 = Math.max(host.top, host.top + b.y - top);
+      const x1 = Math.min(host.right, host.left + b.x + b.w - left), y1 = Math.min(host.bottom, host.top + b.y + b.h - top);
+      if (x1 <= x0 || y1 <= y0) continue;
+      const over = pointer && pointer.x >= x0 && pointer.x <= x1 && pointer.y >= y0 && pointer.y <= y1;
+      const visible = (x1 - x0) * (y1 - y0);
+      if (over || visible > area) {
+        const page = this.session.pages[item.index];
+        const x = over ? pointer.x : (x0 + x1) / 2, y = over ? pointer.y : (y0 + y1) / 2;
+        const vp = viewportFor(page, this.scale);
+        const m = vp.m, det = m[0] * m[3] - m[1] * m[2];
+        const px = x - host.left - b.x + left - m[4], py = y - host.top - b.y + top - m[5];
+        best = { page, point: [(m[3] * px - m[2] * py) / det, (-m[1] * px + m[0] * py) / det] };
+        area = visible;
+        if (over) return best;
+      }
+    }
+    return best;
+  }
+
+  /** Stay below browser scroll-coordinate limits, rather than imposing an arbitrary percentage. */
+  private safeScale(scale: number) {
+    const pages = this.session?.pages ?? [];
+    if (this.scaleLimit?.pages === pages && this.scaleLimit.layout === this.layout) return Math.max(0.1, Math.min(Number.isFinite(scale) ? scale : this.scale, this.scaleLimit.limit));
+    const sizes = pages.map(p => viewportFor(p, 1));
+    const height = sizes.reduce((n, p) => Math.max(n, p.height), 1);
+    const width = sizes.reduce((n, p) => Math.max(n, p.width), 1) * (this.layout === 'facing' ? 2 : 1);
+    this.scaleLimit = { pages, layout: this.layout, limit: SCROLL_WINDOW * 0.9 / Math.max(1, height, width) };
+    return Math.max(0.1, Math.min(Number.isFinite(scale) ? scale : this.scale, this.scaleLimit.limit));
+  }
+
+  get zoomScale() { return this.zoomPreview?.scale ?? this.scale; }
+
+  /** The compositor scales existing page layers during a gesture; layout and sharp rendering wait. */
+  previewZoom(scale: number, x: number, y: number) {
+    if (!getSettings().smootherZoom) { this.zoomAt(scale, x, y); return; }
+    if (!this.zoomPreview) {
+      const r = this.scroller.getBoundingClientRect();
+      this.zoomPreview = { scale: this.scale, x, y, ox: x - r.left + this.scroller.scrollLeft, oy: y - r.top + this.scroller.scrollTop };
+      this.sizer.style.transformOrigin = `${this.zoomPreview.ox}px ${this.zoomPreview.oy}px`;
+      this.scroller.classList.add('zooming');
+      for (const v of this.views.values()) { v.task?.cancel(); v.detailTask?.cancel(); }
+    }
+    this.zoomPreview.scale = this.safeScale(scale);
+    this.sizer.style.transform = `scale(${this.zoomPreview.scale / this.scale})`;
+    this.hooks.onScale?.(this.zoomPreview.scale);
+    clearTimeout(this.zoomTimer);
+    this.zoomTimer = window.setTimeout(() => this.finishZoom(), 130);
+  }
+
+  finishZoom() {
+    const p = this.zoomPreview;
+    if (!p) return;
+    clearTimeout(this.zoomTimer); this.zoomPreview = null;
+    this.sizer.style.removeProperty('transform'); this.sizer.style.removeProperty('transform-origin');
+    this.scroller.classList.remove('zooming');
+    this.zoomAt(p.scale, p.x, p.y);
   }
 
   private onChange(c: Change) {
@@ -247,12 +366,55 @@ export class Viewer {
   }
 
   /** Rebuilds the layout, keeping the same spot on screen. */
+  private glide: { target: number; raf: number } | null = null;
+  stopGlide() { if (this.glide) { cancelAnimationFrame(this.glide.raf); this.glide = null; } }
+  /** Space: glides to the next page at the same zoom, so the whole page shows; a page taller than the window goes a screen at a time. */
+  glidePage(dir: 1 | -1) {
+    const rows = this.rows, sc = this.scroller;
+    if (!rows.length) return;
+    const viewH = sc.clientHeight, m = GAP, step = Math.max(40, viewH - 48);
+    // Quick repeated taps carry on from where the glide was heading.
+    const top = this.glide?.target ?? this.logicalTop();
+    let target: number;
+    if (dir > 0) {
+      let i = rows.findIndex(r => r.y + r.h > top + 1);
+      if (i < 0) i = rows.length - 1;
+      const r = rows[i];
+      // The rest of a page taller than the window: a screen at a time, ending at the page's bottom edge.
+      const rest = Math.min(top + step, r.y + r.h + m - viewH);
+      if (r.y >= top + viewH) target = r.y - m;
+      else if (rest > top + 1) target = rest;
+      else target = rows[i + 1] ? rows[i + 1].y - m : this.totalHeight;
+    } else {
+      let j = -1;
+      for (let k = 0; k < rows.length && rows[k].y < top - 1; k++) j = k;
+      if (j < 0) target = 0;
+      else {
+        const r = rows[j];
+        if (r.y + r.h > top + 1) target = Math.max(r.y - m, top - step);
+        else target = r.h + 2 * m <= viewH ? r.y - m : r.y + r.h + m - viewH;
+      }
+    }
+    target = Math.max(0, Math.min(target, this.totalHeight - viewH));
+    const from = this.logicalTop(), start = performance.now(), dur = Math.min(420, 240 + Math.abs(target - from) / 10);
+    this.stopGlide();
+    if (Math.abs(target - from) < 1) return;
+    const frame = (now: number) => {
+      const t = Math.min(1, (now - start) / dur), ease = t < .5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
+      this.setLogicalTop(from + (target - from) * ease);
+      if (t < 1 && this.glide) this.glide.raf = requestAnimationFrame(frame); else this.glide = null;
+    };
+    this.glide = { target, raf: requestAnimationFrame(frame) };
+  }
+
   relayout(fitChanged: boolean) {
+    this.stopGlide();
+    this.scaleLimit = null;
     const session = this.session;
     if (!session) return;
     const anchor = this.anchor();
     if (fitChanged && this.fit !== 'none') {
-      this.scale = Math.max(0.1, Math.min(8, this.fitScale()));
+      this.scale = this.safeScale(this.fitScale());
       this.hooks.onScale?.(this.scale);
     }
     const pages = session.pages;
@@ -276,9 +438,12 @@ export class Viewer {
       else y = GAP;
     }
     this.rows = rows;
+    this.layoutWidth = this.scroller.clientWidth;
     const singleH = this.layout === 'single' ? (rows[this.rowOf[this.current]]?.h ?? 0) + GAP * 2 : y;
     // Room for the page and zoom controls that float over the bottom corners.
-    this.sizer.style.height = `${singleH + this.bottomInset}px`;
+    this.totalHeight = singleH + this.bottomInset;
+    this.originY = Math.min(this.originY, Math.max(0, this.totalHeight - SCROLL_WINDOW));
+    this.sizer.style.height = `${Math.min(SCROLL_WINDOW, this.totalHeight)}px`;
     this.sizer.style.width = `${maxW + GAP * 2}px`;
     for (const v of this.views.values()) { this.placeView(v); v.needsRender = v.renderedAt !== this.scale || v.needsRender; }
     this.restoreAnchor(anchor);
@@ -287,7 +452,7 @@ export class Viewer {
 
   private anchor(): { index: number; dy: number } | null {
     if (!this.rows.length) return null;
-    const top = this.scroller.scrollTop;
+    const top = this.logicalTop();
     const r = this.findRow(top);
     const row = this.rows[r];
     if (!row) return null;
@@ -297,11 +462,12 @@ export class Viewer {
   private restoreAnchor(a: { index: number; dy: number } | null) {
     if (!a || this.layout === 'single') return;
     const row = this.rows[this.rowOf[a.index]];
-    if (row) this.scroller.scrollTop = row.y + a.dy * row.h;
+    if (row) this.setLogicalTop(row.y + a.dy * row.h);
   }
 
   private findRow(y: number): number {
-    let lo = 0, hi = this.rows.length - 1, ans = 0;
+    // Past the last row means the last row, not the first: otherwise the end of the document stays blank.
+    let lo = 0, hi = this.rows.length - 1, ans = Math.max(0, this.rows.length - 1);
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       if (this.rows[mid].y + this.rows[mid].h + GAP > y) { ans = mid; hi = mid - 1; } else lo = mid + 1;
@@ -315,13 +481,15 @@ export class Viewer {
   }
 
   private update() {
+    if (this.zoomPreview) return;
     const session = this.session;
     if (!session || !this.rows.length) return;
+    this.setLogicalTop(this.logicalTop());
     let first: number, last: number;
     if (this.layout === 'single') {
       first = last = this.rowOf[this.current] ?? 0;
     } else {
-      const top = this.scroller.scrollTop, bottom = top + this.scroller.clientHeight;
+      const top = this.logicalTop(), bottom = top + this.scroller.clientHeight;
       first = this.findRow(top);
       last = first;
       while (last + 1 < this.rows.length && this.rows[last + 1].y < bottom) last++;
@@ -337,7 +505,9 @@ export class Viewer {
     }
 
     const keep = new Set<string>();
-    const lo = Math.max(0, first - OVERSCAN_ROWS), hi = Math.min(this.rows.length - 1, last + OVERSCAN_ROWS);
+    const top = this.logicalTop(), screen = this.scroller.clientHeight;
+    const lo = this.layout === 'single' ? first : this.findRow(Math.max(0, top - screen));
+    const hi = this.layout === 'single' ? last : this.findRow(top + screen * 2);
     for (let r = lo; r <= hi; r++) {
       if (this.layout === 'single' && r !== first) continue;
       for (const item of this.rows[r].pages) {
@@ -354,6 +524,7 @@ export class Viewer {
       }
     }
     this.pump();
+    this.drawTemporaryInk();
     clearTimeout(this.detailTimer);
     this.detailTimer = window.setTimeout(() => this.refreshDetails(), 140);
   }
@@ -408,14 +579,14 @@ export class Viewer {
   private pageBox(index: number): { x: number; y: number; w: number; h: number } {
     const row = this.rows[this.rowOf[index]];
     const item = row.pages.find(p => p.index === index)!;
-    const centred = Math.max(GAP, (Math.max(this.scroller.clientWidth, row.w + GAP * 2) - row.w) / 2);
-    return { x: centred + item.x, y: row.y + (row.h - item.h) / 2, w: item.w, h: item.h };
+    const centred = Math.max(GAP, (Math.max(this.layoutWidth, row.w + GAP * 2) - row.w) / 2);
+    return { x: centred + item.x, y: row.y - this.originY + (row.h - item.h) / 2, w: item.w, h: item.h };
   }
 
   /** The page under a point of the scroll area, and where on it the point is, from 0 to 1. */
   private pageSpot(x: number, y: number): { index: number; fx: number; fy: number } | null {
     if (!this.rows.length) return null;
-    const row = this.rows[this.layout === 'single' ? this.rowOf[this.current] : this.findRow(y)];
+    const row = this.rows[this.layout === 'single' ? this.rowOf[this.current] : this.findRow(y + this.originY)];
     if (!row) return null;
     let best = row.pages[0].index, bestD = Infinity;
     for (const p of row.pages) {
@@ -444,6 +615,54 @@ export class Viewer {
     v.annotsG.replaceChildren(...v.page.annots.map(annotNode));
     this.drawSelection(v);
     buildOwnFields(this, v);
+  }
+
+  temporaryPreview: { pageId: string; stroke: Annot } | null = null;
+
+  clearTemporaryInk() { this.session?.temporaryInk.clear(); this.temporaryPreview = null; this.drawTemporaryInk(); }
+
+  private temporaryPaths = new WeakMap<Annot, Path2D[]>();
+  /** Finished strokes are raster-cached. A gesture only paints the cache and its live stroke. */
+  drawTemporaryInk() {
+    const host = this.scroller.getBoundingClientRect();
+    for (const v of this.views.values()) {
+      const strokes = this.session?.temporaryInk.get(v.page.id);
+      const preview = this.temporaryPreview?.pageId === v.page.id ? this.temporaryPreview.stroke : null;
+      const r = v.el.getBoundingClientRect();
+      const x = Math.max(0, host.left-r.left), y = Math.max(0,host.top-r.top);
+      const w = Math.max(0,Math.min(r.width,host.right-r.left)-x), ht = Math.max(0,Math.min(r.height,host.bottom-r.top)-y);
+      if ((!strokes?.length && !preview) || !w || !ht) {
+        if (v.temporary) { v.temporary.width=v.temporary.height=0; v.temporary.remove(); v.temporary=null; }
+        if (v.temporaryCache) v.temporaryCache.canvas.width=v.temporaryCache.canvas.height=0;
+        v.temporaryCache=null; continue;
+      }
+      const canvas = v.temporary ??= h('canvas',{class:'temporary-ink','aria-hidden':'true'});
+      if (!canvas.isConnected) v.el.append(canvas);
+      const dpr = Math.min(2,devicePixelRatio||1,Math.sqrt(4_000_000/(w*ht))), cw=Math.ceil(w*dpr), ch=Math.ceil(ht*dpr);
+      if (canvas.width !== cw || canvas.height !== ch) { canvas.width=cw; canvas.height=ch; }
+      Object.assign(canvas.style,{left:`${x}px`,top:`${y}px`,width:`${w}px`,height:`${ht}px`});
+      const m=v.vp.m, key=[cw,ch,x,y,...m].join(',');
+      const transform = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D) => {
+        ctx.setTransform(dpr*m[0],dpr*m[1],dpr*m[2],dpr*m[3],dpr*(m[4]-x),dpr*(m[5]-y)); ctx.lineCap=ctx.lineJoin='round';
+      };
+      const paint = (ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,a: Annot, live=false) => {
+        ctx.strokeStyle=ctx.fillStyle=a.color; ctx.lineWidth=a.width; ctx.globalAlpha=a.opacity;
+        let paths=this.temporaryPaths.get(a);
+        if (!paths || live) { paths=(a.paths??[]).map(p=>new Path2D(segsToSvg(smoothPath(p)))); if (!live) this.temporaryPaths.set(a,paths); }
+        for (const [i,p] of (a.paths??[]).entries()) {
+          if (p.length===2) { ctx.beginPath();ctx.arc(p[0],p[1],a.width/2,0,Math.PI*2);ctx.fill(); }
+          else ctx.stroke(paths[i]);
+        }
+      };
+      if (strokes?.length && (v.temporaryCache?.strokes!==strokes || v.temporaryCache.key!==key)) {
+        const cache=v.temporaryCache?.canvas ?? new OffscreenCanvas(cw,ch); cache.width=cw;cache.height=ch;
+        const ctx=cache.getContext('2d')!;transform(ctx); for (const a of strokes) paint(ctx,a);
+        v.temporaryCache={canvas:cache,strokes,key};
+      }
+      const ctx=canvas.getContext('2d')!;ctx.setTransform(1,0,0,1,0,0);ctx.globalAlpha=1;ctx.clearRect(0,0,cw,ch);
+      if (strokes?.length && v.temporaryCache) ctx.drawImage(v.temporaryCache.canvas,0,0);
+      if (preview) { transform(ctx);paint(ctx,preview,true); }
+    }
   }
 
   replaceAnnotNode(v: PageView, a: Annot) {
@@ -508,7 +727,7 @@ export class Viewer {
 
   /** Draws the page nearest the middle of the screen first. Only one render runs at a time. */
   private pump() {
-    if (this.rendering || !this.session) return;
+    if (this.rendering || !this.session || this.zoomPreview || this.settling) return;
     const mid = this.scroller.scrollTop + this.scroller.clientHeight / 2;
     let best: PageView | null = null, bestD = Infinity;
     for (const v of this.views.values()) {
@@ -536,7 +755,8 @@ export class Viewer {
       let pixelScale = scale * dpr;
       const area = css.width * css.height * dpr * dpr;
       v.needsDetail = area > MAX_CANVAS_PIXELS;
-      if (v.needsDetail) pixelScale *= Math.sqrt(MAX_CANVAS_PIXELS / area);
+      if (v.needsDetail) pixelScale *= Math.sqrt((area > MAX_CANVAS_PIXELS * 16 ? 4_000_000 : MAX_CANVAS_PIXELS) / area);
+      pixelScale = Math.min(pixelScale, scale * 8192 / Math.max(css.width, css.height));
 
       const target = viewportFor(v.page, pixelScale);
       canvas = h('canvas', { class: 'base' });
@@ -548,7 +768,7 @@ export class Viewer {
       v.task = handle;
       await handle.promise;
       v.task = null;
-      if (this.views.get(v.page.id) !== v || this.session !== session) { canvas.width = 0; return; }
+      if (this.views.get(v.page.id) !== v || this.session !== session || scale !== this.scale) { canvas.width = 0; v.needsRender = true; return; }
 
       // Swap only when the new picture is ready, so zooming never flashes blank.
       const old = v.canvas;
@@ -598,7 +818,10 @@ export class Viewer {
     v.textLoaded = true;
     try {
       const layer = new TextLayer({
-        textContentSource: pdfPage.streamTextContent({ includeMarkedContent: true, disableNormalization: true }),
+        // Some PDFs paint text twice to imitate bold or a shadow. Two selectable spans in the
+        // same place stack translucent selection backgrounds into dark blocks and copy twice.
+        // Filter only identical, effectively coincident text; the PDF bitmap is untouched.
+        textContentSource: uniqueText(pdfPage.streamTextContent({ includeMarkedContent: true, disableNormalization: true })),
         container: v.textHost,
         viewport: pdfPage.getViewport({ scale: this.scale, rotation: (v.page.baseRotate + v.page.rotate) % 360 }),
       });
@@ -620,7 +843,7 @@ export class Viewer {
 
   /** At very high zoom a whole-page canvas would be enormous, so only the visible part is sharp. */
   private async refreshDetail(v: PageView) {
-    if (!this.session || v.renderedAt !== this.scale) return;
+    if (!this.session || this.zoomPreview || v.renderedAt !== this.scale) return;
     const pageRect = v.el.getBoundingClientRect();
     const host = this.scroller.getBoundingClientRect();
     const x0 = Math.max(0, host.left - pageRect.left - 100), y0 = Math.max(0, host.top - pageRect.top - 100);
@@ -630,6 +853,7 @@ export class Viewer {
     const hostW = host.right - host.left, hostH = host.bottom - host.top;
     if (b && x0 >= b.x && y0 >= b.y && x1 <= b.x + b.w && y1 <= b.y + b.h && b.w >= Math.min(hostW, pageRect.width)) return;
     const run = ++v.detailRun, scale = this.scale;
+    v.detailTask?.cancel();
 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let k = dpr;
@@ -646,6 +870,7 @@ export class Viewer {
       const pdfPage = await this.session.pdfPage(v.page);
       const ocg = v.page.source ? this.session.sources.get(v.page.source)?.ocg : undefined;
       const handle = renderToCanvas(pdfPage, v.page, canvas, scale * k, { x: x0 * k, y: y0 * k }, ocg);
+      v.detailTask = handle;
       await handle.promise;
       // Zoomed again, or a newer sharp part was started meanwhile: this one is out of date.
       if (this.views.get(v.page.id) !== v || run !== v.detailRun || this.scale !== scale || v.renderedAt !== scale || !v.canvas) { canvas.width = 0; return; }
@@ -666,22 +891,27 @@ export class Viewer {
   // ---- Navigation and zoom ----
 
   setScale(scale: number, keepFit = false) {
+    this.finishZoom();
     if (!keepFit) this.fit = 'none';
-    this.scale = Math.max(0.1, Math.min(8, scale));
+    this.scale = this.safeScale(scale);
     this.hooks.onScale?.(this.scale);
     this.relayoutSoon();
   }
 
   setFit(mode: FitMode) {
+    this.finishZoom();
     this.fit = mode;
     this.relayout(true);
   }
 
   /** Stretches what is on screen right away, then redraws sharp once zooming pauses. */
   private relayoutSoon() {
+    this.settling = true;
+    for (const v of this.views.values()) { v.task?.cancel(); v.detailTask?.cancel(); }
     this.relayoutNoRender();
     clearTimeout(this.rerenderTimer);
     this.rerenderTimer = window.setTimeout(() => {
+      this.settling = false;
       for (const v of this.views.values()) {
         if (v.renderedAt !== this.scale) v.needsRender = true;
       }
@@ -706,15 +936,15 @@ export class Viewer {
     const sx = clientX - host.left, sy = clientY - host.top;
     const px = sx + this.scroller.scrollLeft, py = sy + this.scroller.scrollTop;
     const spot = this.pageSpot(px, py);
-    const k = Math.max(0.1, Math.min(8, next)) / this.scale;
+    const k = this.safeScale(next) / this.scale;
     this.setScale(next);
     if (spot && this.rows[this.rowOf[spot.index]]) {
       const b = this.pageBox(spot.index);
       this.scroller.scrollLeft = b.x + spot.fx * b.w - sx;
-      this.scroller.scrollTop = b.y + spot.fy * b.h - sy;
+      this.setLogicalTop(b.y + this.originY + spot.fy * b.h - sy);
     } else {
       this.scroller.scrollLeft = px * k - sx;
-      this.scroller.scrollTop = py * k - sy;
+      this.setLogicalTop((py + this.originY) * k - sy);
     }
   }
 
@@ -725,7 +955,7 @@ export class Viewer {
   /** Where the view is now: a page, and how far down that page's row it is scrolled. */
   private spot(): { page: number; offset: number } {
     const row = this.rows[this.rowOf[this.current]];
-    return { page: this.current, offset: this.layout === 'single' || !row ? this.scroller.scrollTop : this.scroller.scrollTop - (row.y - GAP) };
+    return { page: this.current, offset: this.layout === 'single' || !row ? this.logicalTop() : this.logicalTop() - (row.y - GAP) };
   }
 
   /** Back to where the view was before the last jump. Returns false when there is nowhere to go back to. */
@@ -734,7 +964,7 @@ export class Viewer {
     if (!to) return false;
     this.forwardStack.push(this.spot());
     this.goTo(to.page, to.offset, false);
-    if (this.layout === 'single') this.scroller.scrollTop = to.offset;
+    if (this.layout === 'single') this.setLogicalTop(to.offset);
     return true;
   }
 
@@ -743,7 +973,7 @@ export class Viewer {
     if (!to) return false;
     this.backStack.push(this.spot());
     this.goTo(to.page, to.offset, false);
-    if (this.layout === 'single') this.scroller.scrollTop = to.offset;
+    if (this.layout === 'single') this.setLogicalTop(to.offset);
     return true;
   }
 
@@ -769,7 +999,7 @@ export class Viewer {
       return;
     }
     const row = this.rows[this.rowOf[i]];
-    if (row) this.scroller.scrollTop = Math.max(0, row.y - GAP + offsetTop);
+    if (row) this.setLogicalTop(Math.max(0, row.y - GAP + offsetTop));
   }
 
   setLayout(mode: LayoutMode) {
@@ -822,4 +1052,21 @@ export class Viewer {
     return n;
   }
   lastPixels = 0;
+}
+
+function uniqueText(source: ReadableStream<TextContent>): ReadableStream<TextContent> {
+  const recent = new Map<string, TextItem[]>();
+  return source.pipeThrough(new TransformStream<TextContent, TextContent>({
+    transform(chunk, controller) {
+      const items = chunk.items.filter(item => {
+        if (!('str' in item) || !item.str.trim()) return true;
+        const key = `${item.fontName}:${item.str}`, previous = recent.get(key) ?? [];
+        const duplicate = previous.some(p => Math.abs(p.width - item.width) < 0.25 && Math.abs(p.height - item.height) < 0.25 && p.transform.every((n, i) => Math.abs(n - item.transform[i]) < (i < 4 ? 0.001 : 0.25)));
+        if (duplicate) return false;
+        recent.set(key, [...previous.slice(-7), item]);
+        return true;
+      });
+      controller.enqueue({ ...chunk, items });
+    },
+  }));
 }

@@ -1,4 +1,11 @@
-# PDFy design direction
+# Meletiq PDF design direction
+
+> **November 17 source update.** Preserve the existing visual system. Page/zoom controls now use
+> a compact status bar with Auto fit and percentage access; floating corners are opt-in in Settings.
+> Tool options add native thickness/opacity ranges and a stroke preview. New paper dialogs default
+> to the current document's paper/theme/size. This is an extension of the current interface; the
+> historical design proposals below remain background only.
+
 
 > **UI_Enhance branch, 2026-11-06.** Preserve the Xodo-style title bar, single tool row, document tabs,
 > side panels and page controls. Refine the existing layout with 8 px controls, 10 px menus, 14 px

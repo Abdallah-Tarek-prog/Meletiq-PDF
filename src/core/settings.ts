@@ -5,6 +5,13 @@ const KEY = 'pdfy.settings';
 export interface Settings {
   author: string;
   reopenAtLastPage: boolean;
+  reopenSession: boolean;
+  /** Page number and zoom controls: hidden (default), floating in the page corners, or a bar under the page. */
+  pageControls: 'hidden' | 'floating' | 'bar';
+  smootherZoom: boolean;
+  eraserMode: 'stroke' | 'partial';
+  /** Eraser width on screen, in pixels. */
+  eraserSize: number;
   /** Double-clicking a word opens the dictionary. Selecting text alone never does. */
   lookup: boolean;
   /** Look of new Markdown boxes. */
@@ -33,6 +40,13 @@ export interface Settings {
   autocorrect: boolean;
   /** The first letter of each sentence becomes a capital as you type. Needs autocorrect on. */
   autoCapitalize: boolean;
+  /**
+   * Scripts, page-open actions and script buttons inside PDFs. "own" runs them only in files this
+   * app saved on this PC (or that you allowed); plain buttons that go to a page or open a link always work.
+   */
+  pdfScripts: 'off' | 'own' | 'all';
+  /** Local agents may read and edit open documents. Off until the owner enables it. */
+  agentAccess: boolean;
 }
 
 export interface PenSettings {
@@ -55,7 +69,8 @@ export const DEFAULT_PEN: PenSettings = { drawWith: 'any', cursor: 'dot', smooth
 const DEFAULTS: Settings = {
   author: 'Meletiq PDF user', reopenAtLastPage: true, lookup: false, mdTheme: 'obsidian-light', ocrLang: 'eng', prefSet: '', onlineDict: true, dictTab: 'cambridge', dictDocked: false,
   pagesView: 'editor', editorThumb: 200, pen: DEFAULT_PEN, wheelZooms: false, guideSeen: '',
-  autocorrect: true, autoCapitalize: true,
+  autocorrect: true, autoCapitalize: true, pdfScripts: 'own', agentAccess: false,
+  reopenSession: true, pageControls: 'hidden', smootherZoom: true, eraserMode: 'stroke', eraserSize: 12,
 };
 
 // Read on every pointer move while drawing, so the parsed copy is kept until the stored text changes.
@@ -69,6 +84,8 @@ export function getSettings(): Settings {
   try {
     const saved = JSON.parse(raw ?? '{}') as Partial<Settings>;
     value = { ...DEFAULTS, ...saved, pen: { ...DEFAULT_PEN, ...(saved.pen ?? {}) } };
+    // Before 2026-11-18 this was an on/off switch for the floating controls.
+    if (!saved.pageControls && (saved as { floatingControls?: boolean }).floatingControls) value.pageControls = 'floating';
   } catch { value = { ...DEFAULTS }; }
   cached = { raw, value };
   return value;

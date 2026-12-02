@@ -7,6 +7,7 @@ import type { Session } from '../core/session';
 import { sourceOcg } from '../features/images';
 import { h, toast } from '../ui/dom';
 import type { PageView } from '../view/viewer';
+import { getSettings } from '../core/settings';
 import { showDictionary } from './dictpopup';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -175,7 +176,8 @@ export function showWordLayer(v: PageView, words: FoundWord[], place: { left: nu
       const bw = (w.x1 - w.x0) / place.scale, bh = (w.y1 - w.y0) / place.scale;
       // Font size follows the page through container units, so zooming keeps every word in place.
       const font = bh * 0.86;
-      const stretch = bw / ((naturalWidth(w.text) / 100) * font || 1);
+      const label = i < line.length - 1 ? `${w.text} ` : w.text;
+      const stretch = bw / ((naturalWidth(label) / 100) * font || 1);
       const span = h('span', {
         style: {
           left: pct(x, vp1.width), top: pct(y, vp1.height), height: pct(bh, vp1.height),
@@ -191,6 +193,7 @@ export function showWordLayer(v: PageView, words: FoundWord[], place: { left: nu
   onWords?.(pageWords);
   // Double-click picks the word, as on any text. Look it up straight away.
   layer.addEventListener('dblclick', () => {
+    if (!getSettings().lookup) return;
     const sel = window.getSelection();
     const text = sel?.toString().trim();
     if (!text || !sel?.rangeCount) return;

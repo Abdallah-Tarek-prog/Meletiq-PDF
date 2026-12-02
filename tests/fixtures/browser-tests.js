@@ -554,29 +554,21 @@ await test('Compress really shrinks a picture-heavy PDF', async () => {
 
 // ---- Theme ----
 
-await test('Paste with no document creates one, and stacks images', async () => {
+await test('Paste requires an open document; further pastes stay on the current page', async () => {
   await closeAll();
   const blob = await window.mockGemini();
+  app.newDocument();
   for (let i = 0; i < 4; i++) { await window.paste(blob); await wait(350); }
   const s = app.session;
   ok(s, 'document created');
-  const count = s.pages.reduce((n, p) => n + p.annots.filter(a => a.kind === 'image').length, 0);
-  eq(count, 4, 'four images');
-  ok(s.pages.length >= 2, 'flowed to a new page');
-  // No two images overlap on the same page.
-  for (const p of s.pages) {
-    const r = p.annots.map(a => a.rect);
-    for (let i = 0; i < r.length; i++) for (let j = i + 1; j < r.length; j++) {
-      const overlap = r[i][0] < r[j][2] && r[j][0] < r[i][2] && r[i][1] < r[j][3] && r[j][1] < r[i][3];
-      ok(!overlap, 'images overlap');
-    }
-  }
-  return `${s.pages.length} pages`;
+  eq(s.pages.length, 1, 'pasting must never flow onto another page');
+  eq(s.pages[0].annots.filter(a => a.kind === 'image').length, 4, 'four images on the current page');
 });
 
 await test('Theme: photo is kept, colours convert, buttons update, save works', async () => {
   await closeAll();
   const blob = await window.mockGemini();
+  if (!app.session) app.newDocument();
   await window.paste(blob);
   await wait(900);
   const s = app.session;
@@ -633,6 +625,7 @@ await test('Theme: match page follows a dark PDF background', async () => {
   const x = c.getContext('2d');
   x.fillStyle = '#ffffff'; x.fillRect(0, 0, 500, 300);
   x.fillStyle = '#1f1f1f'; x.font = '16px Arial'; x.fillText('A light screenshot on a dark page', 20, 60);
+  if (!app.session) app.newDocument();
   await window.paste(await c.convertToBlob({ type: 'image/png' }));
   await wait(800);
   const page = s.pages[0];
@@ -674,6 +667,7 @@ await test('Theme: works on a rotated page', async () => {
   const c = new OffscreenCanvas(400, 200);
   const x = c.getContext('2d');
   x.fillStyle = '#131314'; x.fillRect(0, 0, 400, 200);
+  if (!app.session) app.newDocument();
   await window.paste(await c.convertToBlob({ type: 'image/png' }));
   await wait(600);
   const page = s.pages[1];
@@ -1079,6 +1073,7 @@ await test('HEIC phone photo', async () => {
 
 await test('Crop a pasted image, then theme still works', async () => {
   await closeAll();
+  if (!app.session) app.newDocument();
   await window.paste(await window.mockGemini());
   await wait(800);
   const s = app.session;
@@ -1104,6 +1099,7 @@ await test('Crop a pasted image, then theme still works', async () => {
 await test('Convert all images at once, and auto-convert on paste', async () => {
   await closeAll();
   const blob = await window.mockGemini();
+  app.newDocument();
   for (let i = 0; i < 3; i++) { await window.paste(blob); await wait(300); }
   const s = app.session;
   const n = await A.convertAllImages(s, { mode: 'light', style: 'gemini', keepPhotos: true }, () => true);
@@ -1114,6 +1110,7 @@ await test('Convert all images at once, and auto-convert on paste', async () => 
   ok(all().every(a => a.image.theme === 'original'), 'one undo restores all');
   await closeAll();
   localStorage.setItem('pdfy.pasteMode', 'light');
+  if (!app.session) app.newDocument();
   await window.paste(blob);
   await wait(1200);
   const got = app.session.pages[0].annots.find(a => a.kind === 'image');
@@ -1124,6 +1121,7 @@ await test('Convert all images at once, and auto-convert on paste', async () => 
 await test('Custom colours', async () => {
   await closeAll();
   localStorage.setItem('pdfy.customStyle', JSON.stringify({ light: { bg: '#fff0f0', surface: '#ffe0e0', text: '#330000' }, dark: { bg: '#001020', surface: '#002040', text: '#e0f0ff' } }));
+  if (!app.session) app.newDocument();
   await window.paste(await window.mockGemini());
   await wait(700);
   const s = app.session, page = s.pages[0];
@@ -1146,6 +1144,7 @@ await test('OCR reads Arabic', async () => {
   x.fillStyle = '#000'; x.font = '70px Arial'; x.direction = 'rtl'; x.textAlign = 'right';
   x.fillText('مرحبا بكم في المكتبة العامة', 1340, 170);
   const png = await new Promise(r => c.toBlob(r, 'image/png'));
+  if (!app.session) app.newDocument();
   await app.pasteImages([png]);
   await wait(400);
   const s = app.session;
@@ -1175,6 +1174,7 @@ await test('OCR reads a picture of text and makes it searchable', async () => {
   x.fillText('Scanned invoice number 4821', 60, 120);
   x.fillText('The quick brown fox', 60, 240);
   const png = await c.convertToBlob({ type: 'image/png' });
+  if (!app.session) app.newDocument();
   await app.pasteImages([png]);
   await wait(500);
   const s = app.session;

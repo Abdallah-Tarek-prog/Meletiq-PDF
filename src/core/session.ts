@@ -1,7 +1,7 @@
 // One open document: its sources, pages, annotations and undo history.
 
 import { openPdf, type AskPassword, type PDFDocumentProxy, type PDFPageProxy } from './engine';
-import { uid, type Annot, type Bookmark, type BuildOptions, type PageRef } from './model';
+import { uid, type Annot, type Bookmark, type BuildOptions, type PageRef, type PdfAction } from './model';
 
 export interface Source {
   id: string;
@@ -54,6 +54,8 @@ export class Session {
   pictureWords = new Map<string, { x: number; y: number; w: number; h: number; text: string }[]>();
   /** Bumped per page whenever its picture words change, so search reads that page again. */
   pictureRevs = new Map<string, number>();
+  /** Screen-only strokes: deliberately excluded from pages, saving, journals and undo. */
+  temporaryInk = new Map<string, Annot[]>();
 
   addPictureWords(pageId: string, words: { x: number; y: number; w: number; h: number; text: string }[]) {
     if (!words.length) return;
@@ -81,20 +83,31 @@ export class Session {
   }
 
   /** Adds a PDF file as a source and returns the new page entries. Does not place them. */
-  async addSource(blob: Blob, name: string, ask?: AskPassword): Promise<PageRef[]> {
-    const opened = await openPdf(blob, ask);
+  async addSource(blob: Blob, name: string, ask?: AskPassword, signal?: AbortSignal): Promise<PageRef[]> {
+    const opened = await openPdf(blob, ask, signal);
     const src: Source = {
       id: uid(), name, blob, fileBacked: blob instanceof File, pdf: opened.pdf, password: opened.password, close: opened.close, formsEdited: false,
     };
     this.sources.set(src.id, src);
     // Real page sizes load as pages come into view. The first page's size is the placeholder.
     const first = await src.pdf.getPage(1);
+    let papers: { paper?: PageRef['paper']; background?: string }[] = [];
+    try {
+      const meta = (await src.pdf.getMetadata()).info as { Custom?: Map<string, unknown> };
+      const raw = meta.Custom?.get('MeletiqPapers');
+      const value: unknown = typeof raw === 'string' && raw.length < 1_000_000 ? JSON.parse(raw) : null;
+      if (Array.isArray(value) && value.length === src.pdf.numPages) papers = value.map(p => ({
+        paper: p && ['blank', 'lined', 'narrow', 'grid', 'dotted', 'graph', 'cornell', 'music'].includes(p.paper) ? p.paper : undefined,
+        background: p && /^#[0-9a-f]{6}$/i.test(p.background) ? p.background : undefined,
+      }));
+    } catch { /* External PDFs have no Meletiq paper metadata. */ }
     const out: PageRef[] = [];
     for (let i = 0; i < src.pdf.numPages; i++) {
       out.push({
         id: uid(), source: src.id, index: i,
         view: [...first.view] as PageRef['view'],
         baseRotate: first.rotate, rotate: 0, crop: null, annots: [], removed: [], sized: i === 0,
+        ...papers[i],
       });
     }
     return out;
@@ -271,6 +284,25 @@ export class Session {
     this.record({ label: 'Delete annotation', undo, redo: apply });
   }
 
+  previewErasedInk(page: PageRef, before: Annot[], after: Annot[]) {
+    for (const a of before) if (a.kind === 'ink' && a.importedFrom && a.ghost)
+      this.hideInEngine(page, a.importedFrom, !after.includes(a));
+  }
+
+  /** A complete eraser gesture is one undo step, including imported ink. */
+  eraseInk(page: PageRef, before: Annot[], after: Annot[]) {
+    const removed = [...page.removed];
+    const changed = before.filter(a => a.kind === 'ink' && a.importedFrom && !after.includes(a));
+    const apply = (list: Annot[], erased: boolean) => {
+      page.annots = [...list];
+      page.removed = erased ? [...new Set([...removed, ...changed.filter(a => !list.some(n => n.importedFrom === a.importedFrom)).flatMap(a => [a.importedFrom!, ...(a.importedReplies ?? [])])])] : [...removed];
+      for (const a of changed) this.hideInEngine(page, a.importedFrom!, erased || !a.ghost);
+      this.emit({ kind: 'annots', pageIds: [page.id] });
+    };
+    apply(after, true);
+    this.record({ label: 'Erase ink', undo: () => apply(before, false), redo: () => apply(after, true) });
+  }
+
   /** Once an existing annotation is edited, we draw it, so the engine must stop drawing it. */
   private syncGhost(page: PageRef, a: Annot) {
     if (a.importedFrom) this.hideInEngine(page, a.importedFrom, !a.ghost);
@@ -347,6 +379,14 @@ export class Session {
     return snapshot;
   }
 
+  /** What happens when a page is shown. Null removes the file's own action; undefined puts it back. */
+  setOpenAction(page: PageRef, action: PdfAction | null | undefined) {
+    const before = page.openAction;
+    const apply = (a: PdfAction | null | undefined) => { if (a === undefined) delete page.openAction; else page.openAction = a; this.emit({ kind: 'meta' }); };
+    apply(action);
+    this.record({ label: action ? 'Set what happens when the page opens' : 'Remove the page-open action', undo: () => apply(before), redo: () => apply(action) });
+  }
+
   markDirty() {
     this.revision++;
     this.dirty = true;
@@ -354,6 +394,7 @@ export class Session {
   }
 
   async close() {
+    this.temporaryInk.clear();
     for (const s of this.sources.values()) {
       try { await s.close(); } catch { /* Already gone. */ }
     }

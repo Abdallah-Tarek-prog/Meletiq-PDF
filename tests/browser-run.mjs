@@ -1,7 +1,7 @@
 // Runs the in-app feature test in a hidden Edge window, so nothing appears on screen.
 // Usage: node tests/browser-run.mjs [test-name-pattern] [--fixture test-file.js]
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,11 +33,13 @@ const profile = mkdtempSync(join(tmpdir(), 'pdfy-edge-'));
 const edge = spawn(EDGE, [
   '--headless=new', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--window-size=1400,900',
   '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-background-networking',
+  '--disk-cache-size=10485760', '--media-cache-size=1048576', '--disable-component-update',
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
   '--disable-renderer-backgrounding', '--disable-background-timer-throttling', '--enable-precise-memory-info',
   `http://localhost:${WEB_PORT}/?test=1`,
 ], { stdio: 'ignore' });
 
+rmSync(join(root,'tests','output','test-progress.json'), {force:true});
 let exitCode = 1;
 try {
   let target;
@@ -148,6 +150,11 @@ try {
   else edge.kill();
   server.kill();
   await wait(1200);
-  try { rmSync(profile, { recursive: true, force: true }); } catch { /* A leftover temp folder is harmless. */ }
+  try {
+    const size = dir => readdirSync(dir, { withFileTypes: true }).reduce((n, f) => n + (f.isDirectory() ? size(join(dir, f.name)) : statSync(join(dir, f.name)).size), 0);
+    const bytes = size(profile);
+    console.log(`Removed test profile ${profile}: ${bytes} bytes`);
+  } catch (err) { console.log(`Profile size unavailable: ${profile}: ${err.message}`); }
+  try { rmSync(profile, {recursive:true,force:true}); } catch (err) { console.log(`Test profile cleanup needs attention: ${profile}: ${err.message}`); }
 }
 process.exit(exitCode);

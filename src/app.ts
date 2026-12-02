@@ -4,12 +4,12 @@ import { zipSync, type Zippable } from 'fflate';
 import { openPdf, PdfOpenError } from './core/engine';
 import { annotBounds, headsOf, noteRect, remapAnnot } from './core/geometry';
 import { buildFile, inspectFile } from './core/jobs';
-import { toPdf, uid, type Annot, type BuildOptions, type ImageAsset, type Kind, type PageRef } from './core/model';
+import { placeBox, toPdf, uid, type Annot, type BuildOptions, type ImageAsset, type Kind, type PageRef, type PdfAction } from './core/model';
 import { Session } from './core/session';
 import { compareFiles, diffWords } from './features/compare';
 import { exportDocx, exportHtml, exportImages, exportPptx, exportText, exportXlsx, linesOf, toParagraphs, withSavedPdf, type Progress } from './features/convert';
 import { addBates, addHeaderFooter, addWatermark, type Pos } from './features/decor';
-import { applyRedactions, applyTheme, assetFromBlob, convertAllImages, convertPages, cropImageAnnot, ensureAnalysis, fitSize, makeImageAnnot, pastePlacement, snipRegion } from './features/images';
+import { applyRedactions, applyTheme, assetFromBlob, convertAllImages, convertPages, cropImageAnnot, ensureAnalysis, fitSize, makeImageAnnot, samplePageColour, snipRegion } from './features/images';
 import { convertImageFile, isDicom, isHeic, readableImage } from './features/decoders';
 import { detectFields } from './features/detect';
 import { runBatch } from './features/batch';
@@ -35,6 +35,7 @@ import { closeWordLayer, reattachWordLayer } from './study/readpicture';
 import { colourButton } from './ui/colorpicker';
 import { fontButton } from './ui/fontpicker';
 import { closeVoicePlayer, recordVoice, showVoicePlayer } from './ui/voice';
+import { closeVideoPlayer, recordVideo, showVideoPlayer, videoExtension } from './ui/video';
 import { Panels, type PanelId } from './ui/panels';
 import { closeDropdown, showDropdown, ToolRow, windowButtons, type ChromeHooks, type Cmd } from './ui/chrome';
 import { createDocumentDialog, insertPageDialog, makePaperPdf } from './ui/createdoc';
@@ -50,6 +51,9 @@ import { installGestures } from './view/gestures';
 import { toScreen, viewportFor } from './core/model';
 import { Viewer, type PageView, type TabViewState } from './view/viewer';
 import { loadGhosts } from './view/widgets';
+import { closeScripts, describeAction, fileOpenAction, installScripts, pageInView, rememberSaved } from './features/scripts';
+import { actionDialog } from './ui/actions';
+import { readWorkspace, writeWorkspace, type Workspace } from './features/workspace';
 
 
 const COLOURS = ['#111111', '#d92d20', '#f79009', '#ffd400', '#0b8a4f', '#1a56db', '#7a5af8', '#ffffff'];
@@ -116,6 +120,7 @@ const TOOL_HINTS: Partial<Record<Tool, string>> = {
   'field-dropdown': 'Drag a box, then type the choices, one per line. In Read, click it to choose.',
   'field-list': 'Drag a box, then type the choices, one per line. In Read, several can be chosen.',
   'field-signature': 'Drag where the signature should go. Others can sign there in their PDF app.',
+  'field-button': 'Drag where the button goes, then choose what it does: play a video or voice note, go to a page, open a link or show a message. Press Escape to go back to Read and try it.',
   polyline: 'Click each point. Double-click or press Enter to finish.',
   cloud: 'Click each corner. Double-click or press Enter to finish.',
   curve: 'Drag from where the line starts to where it ends. Then drag the diamond in its middle to change the bend.',
@@ -161,6 +166,9 @@ export class App {
   sessions: Session[] = [];
   session: Session | null = null;
   private nextTabOrder = 0;
+  /** Most recently used tabs first, for Ctrl+Tab. */
+  private recentTabs: Session[] = [];
+  private tabCycle: { list: Session[]; i: number } | null = null;
   private orderWrites: Promise<unknown> = Promise.resolve();
   private tabGroups = new Map<string, Collection>();
   private collectionRun = 0;
@@ -169,6 +177,13 @@ export class App {
   private activePane = 0;
   private paneOf = new WeakMap<Session, number>();
   private tabViewStates = new WeakMap<Session, TabViewState>();
+  private workspaceTimer = 0;
+  private workspaceWrites: Promise<void> = Promise.resolve();
+  private restoringWorkspace = true;
+  private exiting = false;
+  private pointer: { x: number; y: number } | null = null;
+  private pasteDocument: { session: Session; users: number; added: boolean; pane: number } | null = null;
+  readonly ready: Promise<void>;
   splitView = false;
   private documentWorkspace!: HTMLElement;
   private documentPanes!: HTMLElement;
@@ -180,6 +195,11 @@ export class App {
   private split = loadSplitLayout();
   private pageControls!: HTMLElement;
   private zoomControls!: HTMLElement;
+  private passiveStatuses = new Map<number, HTMLElement>();
+  private peekControls = false;
+  /** A pane too narrow for both floating controls on one line lifts the zoom controls above the page controls. */
+  private tightControls = new ResizeObserver(entries => { for (const e of entries) (e.target as HTMLElement).classList.toggle('controls-tight', e.contentRect.width < 560); });
+  private readingStatus = h('footer', { class: 'reading-status', 'aria-label': 'Reading controls' });
   private splitButton = h('button', { class: 'icon-btn tab-split', title: 'View PDFs side by side', 'aria-label': 'Side by side', 'aria-pressed': 'false', onclick: () => this.toggleSplitView() }, icon('compareHold', 16));
   private saves = new Map<Session, { promise: Promise<boolean>; again: boolean; saveAs: boolean }>();
   private closing = new Map<Session, Promise<void>>();
@@ -255,7 +275,9 @@ export class App {
     const empty = this.emptyPane(0);
     leftPane.append(empty);
     this.panes.push({ viewer: this.viewer, tools: this.tools, imageBar: this.imageBar, el: leftPane, header: leftHeader, tabs: this.tabsEl, empty, session: null, mode: 'view' });
+    this.tightControls.observe(leftPane);
     this.bindPaneFocus(0);
+    this.installPdfScripts();
     const leftCol = h('div', { class: 'pane-col', 'data-pane': '0' }, h('div', { class: 'tabstrip' }, leftHeader), leftPane);
     this.paneCols.push(leftCol);
     this.documentPanes = h('div', { class: 'document-panes' }, leftCol);
@@ -282,6 +304,15 @@ export class App {
           this.zoomInput,
           h('button', { class: 'icon-btn small', title: `Zoom in (${keyLabel('zoom-in')})`, 'aria-label': 'Zoom in', onclick: () => this.zoomBy(1.18) }, icon('zoomIn', 14))),
         this.statusMsg, this.speechBar);
+    this.zoomControls.prepend(h('button', { class: 'btn small', 'aria-label': 'Auto zoom', 'aria-haspopup':'menu', title: 'Choose fit page, fit width or actual size', onclick: (e: MouseEvent) => {
+      const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+      showMenu(r.left, r.top, [
+        { label: 'Fit page', icon: 'fitPage', run: () => this.viewer.setFit('page') },
+        { label: 'Fit width', icon: 'fitWidth', run: () => this.viewer.setFit('width') },
+        { label: 'Actual size (100%)', run: () => this.viewer.setScale(1) },
+      ]);
+    } }, icon('fitPage', 14), 'Auto'));
+    this.paneCols[0].append(this.readingStatus);
 
     this.setMode('view');
     // Catch up on redraws skipped while a number box was focused, once focus has really left the bar.
@@ -295,7 +326,9 @@ export class App {
     this.buildSelBar();
     this.refresh();
     void this.drawStart();
-    void this.checkRecovery().catch(err => console.warn('Recovery', err)).finally(() => { void maybeShowGuide(); void this.collectionsChanged(); });
+    this.ready = this.checkRecovery().then(() => this.restoreWorkspace()).catch(err => console.warn('Recovery', err)).finally(() => {
+      this.restoringWorkspace = false; this.scheduleWorkspace(); void maybeShowGuide(); void this.collectionsChanged();
+    });
     setInterval(() => this.updateMemory(), 3000);
   }
 
@@ -303,6 +336,12 @@ export class App {
     return h('div', { class: 'doc-tabs', role: 'tablist', 'aria-label': 'Documents',
       ondragover: (e: DragEvent) => this.dragTabOver(e), ondrop: (e: DragEvent) => this.dropTab(e),
       ondragleave: (e: DragEvent) => { if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) this.clearTabDrop(); },
+      oncontextmenu: (e: MouseEvent) => {
+        if ((e.target as Element).closest('.doc-tab, .tab-group-toggle')) return;
+        e.preventDefault();
+        const pane = this.panes.findIndex(p => p.tabs === e.currentTarget);
+        showMenu(e.clientX,e.clientY,[{label:'New document',icon:'newDoc',run:()=>{this.focusPane(pane);return this.createDocument();}},{label:'Open file…',icon:'open',run:()=>{this.focusPane(pane);return this.openDialog();}},null,{label:this.splitView?'Close all on this side':'Close all',icon:'close',run:()=>this.closeTabs(this.sessions.filter(s=>(this.paneOf.get(s)??0)===pane))}]);
+      },
     });
   }
 
@@ -326,7 +365,7 @@ export class App {
     if (focused && [this.styleBar, this.pageControls, this.zoomControls].some(control => control.contains(focused))) focused.blur();
     this.panes[this.activePane].mode = this.mode;
     this.tools.cancel(); this.tools.commitEdit(); this.stopReading();
-    closeWordLayer(); closeDictionary(); closeVoicePlayer();
+    closeWordLayer(); closeDictionary(); closeVoicePlayer(); closeVideoPlayer();
     this.activePane = index;
     const pane = this.panes[index];
     this.viewer = pane.viewer; this.tools = pane.tools; this.imageBar = pane.imageBar; this.session = pane.session;
@@ -364,7 +403,7 @@ export class App {
       const empty = this.emptyPane(1);
       const el = h('div', { class: 'stage document-pane', 'data-pane': '1', role: 'region', 'aria-label': 'Right document pane' }, viewerElement, empty);
       const pane: DocumentPane = { viewer, tools, imageBar, el, header, tabs, empty, session: null, mode: 'view' };
-      this.panes.push(pane); this.bindPaneFocus(1); this.wireViewer(pane); this.study.watchViewer(viewer);
+      this.panes.push(pane); this.tightControls.observe(pane.el); this.bindPaneFocus(1); this.wireViewer(pane); this.study.watchViewer(viewer);
       const col = h('div', { class: 'pane-col', 'data-pane': '1' }, h('div', { class: 'tabstrip' }, header), el);
       this.paneCols.push(col);
       this.divider = this.makeDivider();
@@ -480,6 +519,8 @@ export class App {
         bar.removeEventListener('pointermove', move);
         bar.removeEventListener('pointerup', up);
         bar.removeEventListener('pointercancel', up);
+        bar.removeEventListener('lostpointercapture', up); window.removeEventListener('blur', up);
+        cancelAnimationFrame(frame);
         bar.classList.remove('dragging');
         this.documentWorkspace.classList.remove('resizing-panes');
         saveSplitLayout(this.split);
@@ -487,6 +528,7 @@ export class App {
       bar.addEventListener('pointermove', move);
       bar.addEventListener('pointerup', up);
       bar.addEventListener('pointercancel', up);
+      bar.addEventListener('lostpointercapture', up); window.addEventListener('blur', up);
     });
     bar.addEventListener('dblclick', () => this.resetSplitSize());
     bar.addEventListener('keydown', e => {
@@ -544,12 +586,14 @@ export class App {
         col.removeEventListener('pointermove', move);
         col.removeEventListener('pointerup', up);
         col.removeEventListener('pointercancel', up);
+        col.removeEventListener('lostpointercapture', up); window.removeEventListener('blur', up);
         col.classList.remove('resizing', 'moving');
         saveSplitLayout(this.split);
       };
       col.addEventListener('pointermove', move);
       col.addEventListener('pointerup', up);
       col.addEventListener('pointercancel', up);
+      col.addEventListener('lostpointercapture', up); window.addEventListener('blur', up);
     }, true);
     new ResizeObserver(() => { if (this.splitView && this.split.layout === 'float') this.placeFloating(); }).observe(this.documentPanes);
   }
@@ -596,10 +640,13 @@ export class App {
     let pageTimer = 0;
     v.hooks.onScale = scale => {
       if (v === this.viewer) this.zoomInput.value = `${Math.round(scale * 100)}%`;
+      if (v === this.viewer) this.syncZoomMode();
       imageBar.sync(); tools.syncCursor();
     };
     installGestures(v, { drawsWith: type => tools.drawsWith(type), cancelDrawing: () => tools.cancel() });
+    v.hooks.onShown = (s, i) => pageInView(s, i);
     v.hooks.onPage = i => {
+      if (v.session) pageInView(v.session, i);
       if (v === this.viewer) { this.pageInput.value = String(i + 1); this.panels.change('page'); this.syncBookmarks(); }
       const s = v.session;
       if (s?.handle) {
@@ -634,17 +681,24 @@ export class App {
         return url ? (/^[a-z]+:/i.test(url) ? url : `https://${url}`) : null;
       },
       askFieldName: type => this.askField(type),
+      editButton: (v, a) => void this.editButton(v.page, a),
       measure: () => this.measure,
       author: () => this.authorName(),
     };
     v.scroller.addEventListener('scroll', () => { imageBar.sync(); this.selBar.hidden = true; closeMenu(); }, { passive: true });
     v.scroller.addEventListener('contextmenu', e => safe((ev: MouseEvent) => this.onPageMenu(ev), 'That menu')(e));
+    v.scroller.addEventListener('wheel', () => { if (this.panes[this.activePane] !== pane) this.focusPane(this.panes.indexOf(pane)); }, { capture: true, passive: true });
+    v.scroller.addEventListener('scroll', () => this.scheduleWorkspace(), { passive: true });
     v.scroller.addEventListener('pointerup', () => setTimeout(() => { if (v === this.viewer) this.showSelBar(); }, 0));
   }
 
   private wire() {
     this.wireViewer(this.panes[0]);
-    onSettings(() => { for (const pane of this.panes) pane.tools.syncCursor(); this.syncRibbon(); });
+    onSettings(() => { for (const pane of this.panes) pane.tools.syncCursor(); this.syncRibbon(); this.refresh(false); this.scheduleWorkspace(); });
+    document.addEventListener('pointermove', e => { this.pointer = { x: e.clientX, y: e.clientY }; }, { capture: true, passive: true });
+    document.addEventListener('pointerleave', () => { this.pointer = null; });
+    window.addEventListener('blur', () => { this.pointer = null; void this.persistWorkspace(); });
+    document.addEventListener('visibilitychange', () => { if (document.hidden) void this.persistWorkspace(); });
     this.pageInput.addEventListener('change', () => {
       const n = parseInt(this.pageInput.value, 10);
       if (Number.isFinite(n)) this.viewer.goTo(n - 1, 0, true);
@@ -661,6 +715,9 @@ export class App {
 
     document.addEventListener('paste', e => safe((ev: ClipboardEvent) => this.onPaste(ev), 'Pasting')(e));
     document.addEventListener('keydown', e => safe((ev: KeyboardEvent) => this.onKey(ev), 'That shortcut')(e));
+    // Ctrl+Tab works like Alt+Tab: the tab chosen when Ctrl is let go becomes the most recent one.
+    document.addEventListener('keyup', e => { if (e.key === 'Control') this.endTabCycle(); });
+    window.addEventListener('blur', () => this.endTabCycle());
     document.addEventListener('dragover', e => {
       if ([...(e.dataTransfer?.types ?? [])].includes('Files')) { e.preventDefault(); document.body.classList.add('drag-over'); }
     });
@@ -810,6 +867,8 @@ export class App {
       ink: tool('pen', 'pen', 'Ink', 'ink', 'Draw freehand', ['Pen']),
       eraser: tool('eraser', 'eraser', 'Eraser', 'eraser', 'Removes ink and marker strokes'),
       marker: tool('marker', 'marker', 'Marker', 'marker'),
+      temporaryInk: tool('temporary-ink', 'sparkle', 'Temporary ink', 'temporary-ink', 'Screen-only pen. Never saved and never changes the PDF'),
+      clearTemporaryInk: act('broom', 'Clear temporary ink', () => this.viewer.clearTemporaryInk(), 'Clears only the screen-only strokes in this tab'),
       textBox: tool('text', 'text', 'Text box', 'textbox'),
       callout: tool('callout', 'callout', 'Callout'),
       square: tool('rect', 'rect', 'Square', 'square', undefined, ['Rectangle']),
@@ -838,12 +897,15 @@ export class App {
       link: tool('link', 'link', 'Link', undefined, 'Drag a box, then enter a web address'),
       attach: act('attach', 'Attach file', () => this.attachFileCmd(), 'Choose a file, then click on the page to pin it.'),
       voice: act('mic', 'Voice note', () => this.voiceNoteCmd(), 'Record a voice note, then click on the page to pin it. Click the note to play it.'),
+      videoNote: act('video', 'Video note', () => this.videoNoteCmd(), 'Record yourself or your screen while you explain, then click on the page to pin the video. It is saved inside the PDF.'),
       fieldText: tool('field-text', 'field', 'Text field'),
       fieldCheck: tool('field-check', 'checkbox', 'Checkbox'),
       fieldRadio: tool('field-radio', 'radio', 'Radio'),
       fieldDropdown: tool('field-dropdown', 'dropdown', 'Dropdown'),
       fieldList: tool('field-list', 'list', 'List'),
       fieldSign: tool('field-signature', 'signature', 'Signature field'),
+      fieldButton: tool('field-button', 'pushButton', 'Button'),
+      pageOpen: act('pageOpen', 'When this page opens…', () => this.pageOpenCmd(), 'Choose what happens when this page is shown: play a video or voice note, show a message, open a link or run a script'),
       detectFields: act('search', 'Detect fields', () => this.detectFieldsCmd(), 'Find blank lines and boxes and turn them into fields'),
       flattenForms: act('flatten', 'Flatten forms', () => this.flatten(false, true), 'Make form values part of the page'),
       formsHelp: act('info', 'How forms work', () => this.formsHelp(), 'In Read, click a field to fill it in. In Edit, choose a field tool to create one. Save keeps the answers.', false),
@@ -939,7 +1001,7 @@ export class App {
           { name: 'Pages', items: [C.pageEditor, C.rotL, C.rotR, C.delPages, C.dupPages, C.blank, C.insertPage, C.fromFile, C.merge, C.extract, C.split, C.crop, C.numbers, C.headerFooter, C.watermark, C.bates] },
           { name: 'Convert', items: [C.toImages, C.toText, C.toHtml, C.toWord, C.toExcel, C.toPpt, C.wordEditor, C.imagesToPdf, C.officeToPdf, C.webToPdf, C.scan, C.convertImage, C.ocr] },
           { name: 'Protect and sign', items: [C.addPassword, C.removePassword, C.certSign, C.createId, C.findRedact, C.applyRedact, C.cleanMeta, C.properties, C.check, C.pdfa] },
-          { name: 'Forms', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign, C.detectFields, C.flattenForms, C.formsHelp] },
+          { name: 'Forms', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign, C.fieldButton, C.pageOpen, C.detectFields, C.flattenForms, C.formsHelp] },
           { name: 'Tools', items: [C.compress, C.flatten, C.flattenSome, C.compare, C.textCompare, C.batch, C.exportNotes, C.importNotes, C.pageTheme, C.allImages] },
         ],
       }),
@@ -971,8 +1033,8 @@ export class App {
     };
     C.redactMenu = { icon: 'redact', label: 'Redaction', title: 'Remove text and pictures for good', needsDoc: true, on: () => ['redact', 'whiteout'].includes(this.tools.tool), menu: () => ({ sections: [{ name: 'Redaction', items: [C.markRedact, C.findRedact, C.applyRedact, C.whiteout] }] }) };
     C.imageMenu = { icon: 'contrast', label: 'Image theme', title: 'Paste a picture and turn it light or dark', needsDoc: true, aka: ['Theme'], on: () => this.tools.tool === 'snip', menu: () => ({ sections: [{ name: 'Pictures and themes', items: [C.pasteImage, C.themeSnip, C.pageTheme, C.allImages] }] }) };
-    C.insertMenu = { icon: 'plus', label: 'Insert', title: 'Links, files and voice notes', needsDoc: true, menu: () => ({ sections: [{ name: 'Insert', items: [C.link, C.attach, C.voice, C.pasteImage, C.stamper] }] }) };
-    C.formsMenu = { icon: 'forms', label: 'Forms', title: 'Make form fields. Fill them in from Read', needsDoc: true, on: () => this.tools.tool.startsWith('field-'), menu: () => ({ sections: [{ name: 'Make form fields', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign] }, { name: 'More', items: [C.detectFields, C.flattenForms, C.formsHelp] }] }) };
+    C.insertMenu = { icon: 'plus', label: 'Insert', title: 'Links, files, voice and video notes', needsDoc: true, menu: () => ({ sections: [{ name: 'Insert', items: [C.link, C.attach, C.voice, C.videoNote, C.fieldButton, C.pageOpen, C.pasteImage, C.stamper] }] }) };
+    C.formsMenu = { icon: 'forms', label: 'Forms', title: 'Make form fields. Fill them in from Read', needsDoc: true, on: () => this.tools.tool.startsWith('field-'), menu: () => ({ sections: [{ name: 'Make form fields', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign, C.fieldButton] }, { name: 'More', items: [C.detectFields, C.flattenForms, C.formsHelp] }] }) };
     return C;
   }
 
@@ -988,7 +1050,7 @@ export class App {
       return {
         left: [C.closeMode, '|', C.pan, '|', C.sticky, C.highlight, C.underline, C.strikeout, C.squiggly, '|', C.ink, C.eraser, C.marker, C.textBox, C.callout, '|',
           C.markdown, C.equation, C.readPicture, C.lookup, '|', C.square, C.oval, C.line, C.arrow, C.measureMenu, C.shapesMenu, '|',
-          C.imageMenu, C.stamper, C.rubberStamp, C.signature, '|', C.multiselect, C.lasso, C.redactMenu, C.insertMenu, C.formsMenu, C.editText],
+          C.imageMenu, C.stamper, C.rubberStamp, C.signature, '|', C.multiselect, C.lasso, C.redactMenu, C.insertMenu, C.formsMenu, C.editText, C.temporaryInk, C.clearTemporaryInk],
         right: [C.undo, C.redo],
       };
     }
@@ -1066,6 +1128,7 @@ export class App {
   }
 
   async aboutDialog() {
+    this.syncZoomMode();
     this.updateMemory();
     await openDialog('About Meletiq PDF', h('div', { class: 'form' },
       h('p', null, 'Meletiq PDF: a PDF editor with study tools.'),
@@ -1127,6 +1190,18 @@ export class App {
     if (tool === 'markdown' || sel?.annot.markdown) { this.drawNoteBar(bar, sel); return; }
     if (sel?.annot.kind === 'math') { this.drawEquationBar(bar, sel); return; }
     const showStyle = !!sel || (!['select', 'hand', 'snip', 'read-picture', 'crop', 'crop-image', 'cert-box', 'edit-text', 'eraser', 'redact', 'whiteout', 'link'].includes(tool) && !tool.startsWith('field-'));
+    if (tool === 'eraser' && !sel) {
+      const mode = h('select', { 'aria-label': 'Eraser mode' }, h('option', { value: 'stroke' }, 'Whole stroke'), h('option', { value: 'partial' }, 'Partial stroke'));
+      mode.value = getSettings().eraserMode;
+      mode.addEventListener('change', () => saveSettings({ eraserMode: mode.value as 'stroke' | 'partial' }));
+      const size = h('input', { type: 'range', min: 4, max: 120, step: 1, value: getSettings().eraserSize, 'aria-label': 'Eraser size', title: 'How wide the eraser is' });
+      const sizeText = h('span', { class: 'style-hint' }, `${getSettings().eraserSize} px`);
+      // Saved when let go: saving redraws this bar, which would drop the slider mid-drag.
+      size.addEventListener('input', () => { sizeText.textContent = `${size.value} px`; });
+      size.addEventListener('change', () => saveSettings({ eraserSize: +size.value }));
+      bar.append(h('label', null, 'Erase', mode), h('label', null, 'Size', size, sizeText));
+    }
+    if (tool === 'temporary-ink') bar.append(h('span', { class: 'style-hint' }, 'Screen only'), h('button', { class: 'btn small', onclick: () => this.viewer.clearTemporaryInk() }, 'Clear temporary ink'));
     if (!showStyle) return;
 
     const style = sel ? { color: sel.annot.color, width: sel.annot.width, opacity: sel.annot.opacity, fill: sel.annot.fill ?? null, fontSize: sel.annot.fontSize ?? 12 } : this.tools.style(tool);
@@ -1140,16 +1215,28 @@ export class App {
     swatches.append(colourButton(style.color, c => apply({ color: c, ...(kind === 'text' || kind === 'callout' ? { textColor: c } : {}) }), 'Any colour'));
     bar.append(swatches);
 
-    const isStroke = !['highlight', 'text', 'note', 'stamp'].includes(kind);
+    const previewLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    previewLine.setAttribute('x1', '8'); previewLine.setAttribute('y1', '14'); previewLine.setAttribute('x2', '60'); previewLine.setAttribute('y2', '14'); previewLine.setAttribute('stroke-linecap', 'round');
+    const previewSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    previewSvg.setAttribute('class', 'stroke-preview'); previewSvg.setAttribute('viewBox', '0 0 68 28'); previewSvg.setAttribute('aria-label', 'Stroke preview'); previewSvg.append(previewLine);
+    let previewWidth = style.width, previewOpacity = style.opacity;
+    const paintPreview = () => { previewLine.setAttribute('stroke', style.color); previewLine.setAttribute('stroke-width', String(Math.min(24, previewWidth))); previewLine.setAttribute('opacity', String(previewOpacity)); };
+    paintPreview();
+    const isStroke = !['highlight','text','note','stamp','image','math'].includes(kind);
     if (isStroke) {
       const w = h('input', { type: 'number', min: 0.25, max: 40, step: 0.25, value: this.mixedStyle('width') ? '' : style.width, placeholder: 'Mixed', style: { width: '58px' } });
       w.addEventListener('change', () => apply({ width: Math.max(0.25, +w.value || 1) }));
-      bar.append(h('label', null, 'Thickness', w));
+      const range = h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.sqrt(Math.max(0,(style.width-0.25)/39.75))*100, 'aria-label': 'Thickness' });
+      range.addEventListener('input', () => { w.value = String(Math.round((0.25 + 39.75*(+range.value/100)**2)*100)/100); previewWidth = +w.value; paintPreview(); if (!sel) this.tools.setStyle({ width: +w.value }, tool); });
+      range.addEventListener('change', () => apply({ width: +w.value }));
+      w.addEventListener('input', () => { range.value = String(Math.sqrt(Math.max(0,(+w.value-0.25)/39.75))*100); previewWidth = +w.value; paintPreview(); });
+      bar.append(h('label', null, 'Thickness', w, range));
     }
-    const op = h('select', null, ...[100, 80, 60, 40, 25].map(p => h('option', { value: p / 100, selected: Math.abs(style.opacity - p / 100) < 0.11 }, `${p}%`)));
-    if (this.mixedStyle('opacity')) { op.prepend(h('option', { value: '', selected: true }, 'Mixed')); op.value = ''; }
-    op.addEventListener('change', () => apply({ opacity: +op.value }));
-    bar.append(h('label', null, 'Opacity', op));
+    const op = h('output', null, this.mixedStyle('opacity') ? 'Mixed' : `${Math.round(style.opacity*100)}%`);
+    const opacityRange = h('input', { type: 'range', min: 1, max: 100, step: 1, value: Math.round(style.opacity * 100), 'aria-label': 'Opacity' });
+    opacityRange.addEventListener('input', () => { previewOpacity = +opacityRange.value / 100; op.textContent = `${opacityRange.value}%`; paintPreview(); if (!sel) this.tools.setStyle({ opacity: previewOpacity },tool); });
+    opacityRange.addEventListener('change', () => apply({ opacity: +opacityRange.value / 100 }));
+    bar.append(h('label', null, 'Opacity', op, opacityRange)); if (isStroke || kind === 'highlight') bar.append(previewSvg);
     // Solid, dashed or dotted, for lines, arrows and outlined shapes.
     const lineTools = ['curve', 'curve-arrow', 'double-arrow', 'control-arrow'];
     if (DASHABLE.has(kind as Kind) || lineTools.includes(kind)) {
@@ -1273,6 +1360,7 @@ export class App {
   // ---- Documents and tabs ----
 
   private drawTabs() {
+    this.scheduleWorkspace();
     for (const [index, pane] of this.panes.entries()) this.drawPaneTabs(pane, index);
   }
 
@@ -1397,6 +1485,7 @@ export class App {
     const focused = tabs.contains(document.activeElement);
     this.sessions.splice(from, 1);
     this.sessions.splice(to, 0, session);
+    this.tabsArranged = true;
     this.keepCollectionTabsTogether();
     this.updateTabOrder();
     void this.rememberOpenTabs().then(() => { if (this.showingHome) void this.home.draw(); });
@@ -1412,9 +1501,16 @@ export class App {
     for (const s of this.sessions) s.tabOrder = this.nextTabOrder = Math.max(Date.now(), this.nextTabOrder + 1);
   }
 
-  /** Every opening route uses the same natural A–Z order; collection members stay together. */
+  /**
+   * Opening routes use natural A–Z order until the owner arranges tabs by hand. After that their
+   * order is kept and new tabs go at the end, until every tab is closed. Collection members stay together.
+   */
+  private get tabsArranged() { try { return localStorage.getItem('pdfy.tabsArranged') === '1'; } catch { return false; } }
+  private set tabsArranged(on: boolean) { try { if (on) localStorage.setItem('pdfy.tabsArranged', '1'); else localStorage.removeItem('pdfy.tabsArranged'); } catch { /* order is a convenience */ } }
+
   private sortOpenedTabs() {
-    this.sessions.sort((a, b) => byName.compare(a.name, b.name));
+    if (this.sessions.length <= 1) this.tabsArranged = false;
+    if (!this.tabsArranged) this.sessions.sort((a, b) => byName.compare(a.name, b.name));
     this.keepCollectionTabsTogether();
     this.updateTabOrder();
   }
@@ -1499,6 +1595,33 @@ export class App {
 
   private refresh(redrawTabs = true) {
     const s = this.session;
+    const placed = getSettings().pageControls;
+    const mode = placed === 'hidden' && this.peekControls ? 'floating' : placed;
+    const floating = mode !== 'bar';
+    this.zoomControls.classList.toggle('controls-off', mode === 'hidden'); this.pageControls.classList.toggle('controls-off', mode === 'hidden');
+    this.readingStatus.hidden = floating || !s || this.showingHome || this.pageEditor.isOpen;
+    if (this.readingStatus.parentElement !== this.paneCols[this.activePane]) this.paneCols[this.activePane].append(this.readingStatus);
+    const controlsHost = floating ? this.panes[this.activePane].el : this.readingStatus;
+    if (this.pageControls.parentElement !== controlsHost) controlsHost.append(this.pageControls, this.zoomControls);
+    for (const [index,pane] of this.panes.entries()) {
+      let status = this.passiveStatuses.get(index);
+      if (!status) {
+        const page = h('input',{class:'pane-page',type:'number',min:1,'aria-label':`Page in pane ${index+1}`,style:{width:'48px'}});
+        page.addEventListener('change',()=>{this.focusPane(index);pane.viewer.goTo(+page.value-1);});
+        const zoom = h('input',{class:'pane-zoom','aria-label':`Zoom in pane ${index+1}`,style:{width:'60px'}});
+        zoom.addEventListener('change',()=>{this.focusPane(index);pane.viewer.setScale(parseFloat(zoom.value)/100);});
+        const fit = h('button',{class:'btn small',onclick:()=>{this.focusPane(index);pane.viewer.setFit('page');}},'Fit page');
+        status=h('footer',{class:'reading-status pane-reading-status','aria-label':`Reading controls in pane ${index+1}`},
+          h('button',{class:'icon-btn small', 'aria-label':`Previous page in pane ${index+1}`,onclick:()=>{this.focusPane(index);pane.viewer.goTo(pane.viewer.current-1);}},icon('chevLeft',14)),page,
+          h('button',{class:'icon-btn small','aria-label':`Next page in pane ${index+1}`,onclick:()=>{this.focusPane(index);pane.viewer.goTo(pane.viewer.current+1);}},icon('chevRight',14)),fit,zoom);
+        this.passiveStatuses.set(index,status);this.paneCols[index].append(status);
+      }
+      status.hidden = floating || index === this.activePane || !pane.session || this.showingHome || this.pageEditor.isOpen || (index===1&&!this.splitView);
+      (status.querySelector('.pane-page') as HTMLInputElement).value=String(pane.viewer.current+1);
+      (status.querySelector('.pane-zoom') as HTMLInputElement).value=`${Math.round(pane.viewer.zoomScale*100)}%`;
+      const inset = mode === 'floating' ? (this.splitView ? 112 : 56) : 8;
+      if (pane.viewer.bottomInset !== inset) { pane.viewer.bottomInset = inset; pane.viewer.relayout(pane.viewer.fit !== 'none'); }
+    }
     if (!s && !this.splitView) this.showingHome = false;
     this.startEl.hidden = this.splitView ? !this.showingHome : !!s && !this.showingHome;
     this.pageControls.hidden = !s; this.zoomControls.hidden = !s;
@@ -1522,8 +1645,11 @@ export class App {
     this.syncBookmarks();
     document.title = s ? `${s.name}${s.dirty ? ' •' : ''} – Meletiq PDF` : 'Meletiq PDF';
     this.titleText.textContent = s ? `${s.name}${s.dirty ? ' •' : ''}` : '';
+    this.syncZoomMode();
     this.updateMemory();
   }
+
+  private syncZoomMode() { const button = this.zoomControls.querySelector('[aria-label="Auto zoom"]'); if (button) button.textContent = this.viewer.fit === 'page' ? 'Fit page' : this.viewer.fit === 'width' ? 'Fit width' : 'Fit'; /* the % box beside it already shows the zoom */ }
 
   private updateMemory() {
     const m = performance.memory;
@@ -1533,14 +1659,14 @@ export class App {
       : m ? `Meletiq PDF is using ${mb} MB of memory.` : '';
   }
 
-  add(session: Session, paneIndex = this.activePane) {
+  add(session: Session, paneIndex = this.activePane, activate = true) {
     this.showingHome = false;
     session.tabOrder = this.nextTabOrder = Math.max(Date.now(), this.nextTabOrder + 1);
     this.sessions.push(session);
     this.paneOf.set(session, this.splitView ? paneIndex : 0);
     this.sortOpenedTabs();
     this.listen(session);
-    this.activate(session);
+    if (activate) this.activate(session); else this.drawTabs();
   }
 
   /** Keeps the screen and the recovery copy in step with one document's changes. */
@@ -1568,7 +1694,8 @@ export class App {
     void dropJournal(session.id);
   }
 
-  activate(session: Session | null) {
+  activate(session: Session | null, cycling = false) {
+    if (!cycling) this.endTabCycle();
     if (session && this.splitView) this.focusPane(this.paneOf.get(session) ?? 0);
     const group = session?.collectionId ? this.tabGroups.get(session.collectionId) : undefined;
     if (group?.collapsed) {
@@ -1582,7 +1709,9 @@ export class App {
     closeWordLayer();
     closeDictionary();
     closeVoicePlayer();
+    closeVideoPlayer();
     this.session = session;
+    if (session && !this.tabCycle) this.recentTabs = [session, ...this.recentTabs.filter(s => s !== session)];
     this.panes[this.activePane].session = session;
     this.viewer.attach(session);
     this.panels.attach(session);
@@ -1603,6 +1732,13 @@ export class App {
     }, 2500));
   }
 
+  private endTabCycle() {
+    const c = this.tabCycle;
+    if (!c) return;
+    this.tabCycle = null;
+    if (this.session) this.recentTabs = [this.session, ...this.recentTabs.filter(s => s !== this.session && this.sessions.includes(s))];
+  }
+
   closeSession(session: Session): Promise<void> {
     const current = this.closing.get(session);
     if (current) return current;
@@ -1617,23 +1753,30 @@ export class App {
     if (pane.session === session) await pane.tools.settle();
   }
 
-  private async closeSessionOnce(session: Session) {
+  private closeApproved = new WeakSet<Session>();
+
+  private async approveClose(session: Session): Promise<boolean> {
     await this.settleSession(session);
     await this.styleChanges;
     await this.saves.get(session)?.promise;
-    if (!this.sessions.includes(session)) return;
+    if (!this.sessions.includes(session)) return true;
     await this.settleSession(session);
     if (session.dirty) {
       this.activate(session);
       const choice = await openDialog<'save' | 'discard' | 'cancel'>('Unsaved changes', h('p', null, `Save your changes to "${session.name}" before closing?`),
         [{ label: 'Cancel', value: 'cancel' }, { label: "Don't save", value: 'discard' }, { label: 'Save', value: 'save', primary: true }], 'cancel');
-      if (choice === 'cancel') return;
+      if (choice === 'cancel') return false;
       if (choice === 'save') {
         const ok = await this.saveSession(session);
         await this.settleSession(session);
-        if (!ok || session.dirty) return;
+        if (!ok || session.dirty) return false;
       }
     }
+    return true;
+  }
+
+  private async closeSessionOnce(session: Session) {
+    if (!this.closeApproved.delete(session) && !await this.approveClose(session)) return;
     // File/drop/clipboard opens can provide a File without a persistent disk handle.
     // Remember its name and position too; reopening will ask the user to choose that file.
     const openedFile = [...session.sources.values()].some(source => source.fileBacked || source.blob instanceof File);
@@ -1653,17 +1796,30 @@ export class App {
       if (paneIndex === this.activePane) this.activate(next);
       else { pane.session = next; pane.viewer.attach(next); pane.imageBar.sync(); }
     }
+    closeScripts(session);
     await session.close();
     this.refresh();
   }
 
   /** The window is closing. Offers to save each unsaved document. False means the user cancelled. */
   async closeAllForExit(): Promise<boolean> {
+    for (const pane of this.panes) pane.viewer.finishZoom();
+    const original = [...this.sessions], selected = this.panes.map(p => p.session);
+    const views = new Map(original.map(s => { const v = this.panes[this.paneOf.get(s) ?? 0].viewer; return [s, v.session === s ? v.viewState() : this.tabViewStates.get(s)] as const; }));
+    const activePane = this.activePane, split = this.splitView;
+    await this.persistWorkspace();
+    for (const s of original) { if (!await this.approveClose(s)) return false; }
+    for (const s of original) this.closeApproved.add(s);
+    this.exiting = true;
     await Promise.all([...this.saves.values()].map(job => job.promise));
     for (const s of [...this.sessions]) {
       await this.closeSession(s);
-      if (this.sessions.includes(s)) return false;
+      if (this.sessions.includes(s)) { this.exiting = false; await this.persistWorkspace(); return false; }
     }
+    // Include files first saved by the exit prompts; closed sessions retain their handles.
+    const tabs = original.filter(s => s.handle);
+    await this.workspaceWrites;
+    await writeWorkspace({ tabs: tabs.map(s => ({ handle: s.handle!, pane: this.paneOf.get(s) ?? 0, view: views.get(s) })), selected: [tabs.indexOf(selected[0]!), tabs.indexOf(selected[1]!)], activePane, split });
     return true;
   }
 
@@ -1711,37 +1867,62 @@ export class App {
       await this.pasteImages([file], file.name);
       return;
     }
+    if (!handle) {
+      const located = await locateFile(file);
+      if (located.ok && located.handle) handle = located.handle;
+    }
     await this.openPdfBlob(file, file.name, handle, paneIndex);
   }
 
-  async openPdfBlob(blob: Blob, name: string, handle: FileSystemFileHandle | null = null, paneIndex = this.activePane): Promise<Session | null> {
+  private fileOpens: Promise<unknown> = Promise.resolve();
+  /** True when the last restored file was still opening after 8 s (it carries on in the background). */
+  private lastOpenLate = false;
+  openPdfBlob(blob: Blob, name: string, handle: FileSystemFileHandle | null = null, paneIndex = this.activePane, restoring = false, onLate?: (s: Session | null) => void): Promise<Session | null> {
+    const opened = this.fileOpens.catch(() => {}).then(async () => {
+      if (!restoring) return this.openPdfOnce(blob,name,handle,paneIndex,false);
+      // A slow file from the last session must not hold up the files after it (or ones opened from
+      // Explorer), but it is not dropped either: it keeps opening and its tab appears when ready.
+      let timer = 0, late = false;
+      const work = this.openPdfOnce(blob,name,handle,paneIndex,true);
+      void work.then(s => { if (late) onLate?.(s); }, () => { if (late) onLate?.(null); });
+      try { return await Promise.race([
+        work,
+        new Promise<null>(resolve => { timer=window.setTimeout(()=>{late=true;resolve(null);},8000); }),
+      ]); } finally { clearTimeout(timer); this.lastOpenLate = late; }
+    });
+    this.fileOpens = opened; return opened;
+  }
+  private async openPdfOnce(blob: Blob, name: string, handle: FileSystemFileHandle | null, paneIndex: number, restoring: boolean, signal?: AbortSignal): Promise<Session | null> {
     if (handle) {
       for (const existing of this.sessions) {
         if (!existing.handle) continue;
         const sameFile = existing.handle === handle || await existing.handle.isSameEntry(handle).catch(() => false);
-        if (sameFile) { this.hideHome(); this.activate(existing); return existing; }
+        if (sameFile) { if (!restoring) { this.hideHome(); this.activate(existing); } return existing; }
       }
     }
     const session = new Session(name);
     session.handle = handle;
     try {
       this.setStatus(`Opening ${name}…`);
-      session.pages = await session.addSource(blob, name, retry => askPassword(name, retry));
+      session.pages = await session.addSource(blob, name, restoring ? async () => null : retry => askPassword(name, retry), signal);
     } catch (err) {
       await session.close();
       if (err instanceof PdfOpenError && err.kind === 'password-cancelled') return null;
+      if (restoring) return null;
       await alertDialog('Could not open', `${name}\n\n${(err as Error).message}`);
       return null;
     } finally {
       this.setStatus('');
     }
+    if (signal?.aborted) { await session.close(); return null; }
     await this.importBookmarks(session);
-    this.add(session, paneIndex);
+    if (signal?.aborted) { await session.close(); return null; }
+    this.add(session, paneIndex, !restoring);
     if (handle) await this.collectionsChanged();
     if (handle) {
       void addRecent(name, handle, session.pages.length);
       const at = getSettings().reopenAtLastPage ? lastPage(`${name}:${session.pages.length}`) : 0;
-      if (at > 0 && at < session.pages.length) this.viewer.goTo(at);
+      if (!restoring && at > 0 && at < session.pages.length) this.panes[this.paneOf.get(session) ?? 0].viewer.goTo(at);
     }
     return session;
   }
@@ -1757,12 +1938,13 @@ export class App {
 
   /** The Create document window, then the new document opens in its own tab. */
   async createDocument() {
-    const r = await createDocumentDialog();
+    const current = this.session?.pages[this.viewer.current];
+    const r = await createDocumentDialog(current ? await this.pageDefaults(this.session!, current) : undefined);
     if (!r) return;
     const name = /\.pdf$/i.test(r.title) ? r.title : `${r.title}.pdf`;
     if (r.kind === 'blank') {
       const s = await this.openPdfBlob(makePaperPdf(r), name);
-      if (s) { s.markDirty(); }
+      if (s) { for (const p of s.pages) { p.paper = r.paper; p.background = r.background; } s.markDirty(); }
       return;
     }
     const s = new Session(name);
@@ -1782,20 +1964,28 @@ export class App {
     toast(`Made ${pages.length} page${pages.length > 1 ? 's' : ''}.`, 'ok');
   }
 
+  private async pageDefaults(s: Session, page: PageRef) {
+    const vp = viewportFor(page, 1);
+    const rgb = page.background ? null : await samplePageColour(s, page, [0, 0, 0, 0]).catch(() => [255,255,255]);
+    return { w: vp.width, h: vp.height, paper: page.paper, background: page.background ?? '#' + rgb!.map(c => c.toString(16).padStart(2, '0')).join('') };
+  }
+
   /** New pages of any paper, from the page editor's + button or the Pages menu. */
-  async insertPagesDialog(at = this.viewer.current) {
+  async insertPagesDialog(at = this.viewer.current, before = false) {
     const s = this.session;
     if (!s) return;
-    const cur = s.pages[Math.min(at, s.pages.length - 1)];
-    const vp = cur ? viewportFor(cur, 1) : { width: 595, height: 842 };
-    const r = await insertPageDialog({ w: vp.width, h: vp.height }, at + 1);
+    const cur = s.pages[Math.max(0, Math.min(at, s.pages.length - 1))];
+    const r = await insertPageDialog(await this.pageDefaults(s, cur), at + 1, before);
     if (!r) return;
     const added = await s.addSource(makePaperPdf({ title: 'Pages', ...r }), 'New pages.pdf');
-    const pos = r.where === 'end' ? s.pages.length : r.where === 'before' ? at : at + 1;
+    if (!this.sessions.includes(s)) return;
+    for (const page of added) { page.paper = r.paper; page.background = r.background; }
+    const anchor = s.pages.indexOf(cur); if (anchor < 0) return;
+    const pos = r.where === 'end' ? s.pages.length : r.where === 'before' ? anchor : anchor + 1;
     const next = [...s.pages];
     next.splice(pos, 0, ...added);
     s.setPages(next, added.length > 1 ? 'Insert pages' : 'Insert page');
-    this.viewer.goTo(pos);
+    const viewer = this.panes.find(p => p.session === s)?.viewer; viewer?.goTo(pos);
     toast(`Added ${added.length} page${added.length > 1 ? 's' : ''}.`, 'ok');
   }
 
@@ -1828,30 +2018,31 @@ export class App {
     if (target.closest?.('input, textarea, select, [contenteditable=true]')) return;
     const data = e.clipboardData;
     if (!data) return;
+    const spot = this.pasteSpot();
     const files = [...data.files];
     const images = files.filter(f => f.type.startsWith('image/'));
     const pdf = files.find(f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name));
-    if (images.length) { e.preventDefault(); await this.pasteImages(images); return; }
+    if (this.clip && data.getData('text/plain') === 'Meletiq copied objects') { e.preventDefault(); this.pasteClip(spot); return; }
+    if (images.length) { e.preventDefault(); await this.pasteImages(images, undefined, spot); return; }
     if (pdf) { e.preventDefault(); await this.openFile(pdf); return; }
     // Some apps copy an image only inside rich text.
     const html = data.getData('text/html');
     const src = html && /<img[^>]+src=["'](data:image\/[^"']+)["']/i.exec(html)?.[1];
     if (src) {
       e.preventDefault();
-      await this.pasteImages([await (await fetch(src)).blob()]);
+      await this.pasteImages([await (await fetch(src)).blob()], undefined, spot);
       return;
     }
-    if (this.clip && this.session) { e.preventDefault(); this.pasteClip(); return; }
+    if (this.clip && data.getData('text/plain') === 'Meletiq copied objects') { e.preventDefault(); this.pasteClip(spot); return; }
     const text = data.getData('text/plain');
     if (text.trim()) {
       e.preventDefault();
-      if (!this.session) this.newDocument();
-      this.pasteText(text);
+      this.pasteText(text, spot);
     }
   }
 
   /** Ribbon button version of paste, for people who do not use Ctrl+V. */
-  async pasteFromClipboard() {
+  async pasteFromClipboard(spot = this.pasteSpot()) {
     if (!navigator.clipboard?.read) { toast('Press Ctrl+V to paste.', 'info'); return; }
     try {
       const items = await navigator.clipboard.read();
@@ -1860,39 +2051,73 @@ export class App {
         const type = item.types.find(t => t.startsWith('image/'));
         if (type) blobs.push(await item.getType(type));
       }
-      if (!blobs.length) { toast('There is no image on the clipboard. Copy one first, for example with Win+Shift+S.', 'info'); return; }
-      await this.pasteImages(blobs);
+      if (!blobs.length) {
+        const item=items.find(i=>i.types.includes('text/plain'));
+        const text=item ? await (await item.getType('text/plain')).text() : '';
+        if (text==='Meletiq copied objects' && this.clip) this.pasteClip(spot); else if (text.trim()) this.pasteText(text,spot); else toast('Copy a picture, text or object first.','info'); return;
+      }
+      await this.pasteImages(blobs, undefined, spot);
     } catch (err) {
       if ((err as Error).name === 'NotAllowedError') toast('Clipboard access was blocked. Press Ctrl+V instead.', 'info');
       else throw err;
     }
   }
 
-  async pasteImages(blobs: Blob[], newDocName?: string, spot?: PageSpot) {
+  private pasteSpot(): PageSpot | null {
+    // The page under the pointer wins, in whichever side it is; otherwise the focused side's most visible page.
+    const top = this.pointer ? document.elementFromPoint(this.pointer.x,this.pointer.y) : null;
+    if (top?.closest('.page')) for (const pane of this.panes) {
+      if (!pane.session || pane.viewer.session !== pane.session || !pane.viewer.scroller.contains(top)) continue;
+      const at = pane.viewer.pasteTarget(this.pointer);
+      if (at) return { session: pane.session, ...at };
+    }
+    const session = this.session;
+    if (!session) return null;
+    const at = this.viewer.pasteTarget(null);
+    return at ? { session, ...at } : null;
+  }
+
+  async pasteImages(blobs: Blob[], newDocName?: string, spot: PageSpot | null = this.pasteSpot(), corner = false) {
+    // Freeze the target before decoding, permissions or clipboard reads can yield to a tab switch.
+    let session = spot?.session ?? null;
+    const paneIndex = this.activePane;
+    // Concurrent clipboard events on an empty view share one destination, while invalid images
+    // still leave the view empty. Reserve the model synchronously, before the first decode.
+    let reservation: typeof this.pasteDocument = null;
+    if (!session) {
+      if (!this.pasteDocument) {
+        const fresh = new Session(newDocName ? `${baseName(newDocName)}.pdf` : 'Pasted images.pdf');
+        fresh.pages = [fresh.blankPage(595, 842)];
+        this.pasteDocument = { session: fresh, users: 0, added: false, pane: paneIndex };
+      }
+      reservation = this.pasteDocument; reservation.users++; session = reservation.session;
+    }
     const style = this.preferredStyle();
     const assets: ImageAsset[] = [];
     for (const blob of blobs) {
       try { assets.push(await assetFromBlob(await readableImage(blob), style)); }
       catch (err) { toast(`That image could not be read. ${(err as Error).message ?? ''}`, 'error'); }
     }
-    if (!assets.length) return;
-    let session = spot?.session ?? this.session;
-    if (spot && (!this.sessions.includes(spot.session) || !spot.session.pages.includes(spot.page))) return;
-    if (!session) {
-      session = new Session(newDocName ? `${baseName(newDocName)}.pdf` : 'Pasted images.pdf');
-      session.pages = [session.blankPage(595, 842)];
-      this.add(session);
+    if (reservation) {
+      reservation.users--;
+      if (!reservation.users && this.pasteDocument === reservation) this.pasteDocument = null;
     }
+    if (!assets.length) { if (reservation && !reservation.users && !reservation.added) await session.close(); return; }
+    if (reservation) {
+      if (!reservation.added) { reservation.added = true; this.add(session, reservation.pane); }
+      else if (!this.sessions.includes(session)) return;
+      const page = session.pages[0];
+      spot = { session, page, point: toPdf(viewportFor(page, 1), 36, 36) };
+    }
+    if (!spot || !this.sessions.includes(spot.session) || !spot.session.pages.includes(spot.page)) return;
     let last: { page: PageRef; annot: Annot } | null = null;
     for (const [i, asset] of assets.entries()) {
-      const canGrow = session.sources.size === 0;
-      let place;
-      if (spot) {
-        const vp = viewportFor(spot.page, 1), [x, y] = toScreen(vp, ...spot.point);
-        const size = fitSize(asset, vp.width - 24, vp.height - 24);
-        place = { page: spot.page, x: Math.max(12, Math.min(x + i * 14, vp.width - size.w - 12)), y: Math.max(12, Math.min(y + i * 14, vp.height - size.h - 12)), ...size, added: false };
-      } else place = pastePlacement(session, Math.max(this.viewer.current, last ? session.pages.indexOf(last.page) : 0), asset, canGrow);
-      if (place.added) session.setPages([...session.pages, place.page], 'Add page');
+      const vp = viewportFor(spot.page, 1), [x, y] = toScreen(vp, ...spot.point);
+      const view = this.panes[this.paneOf.get(session) ?? 0].viewer;
+      const size = fitSize(asset, Math.max(1, Math.min(vp.width-24,view.scroller.clientWidth/view.scale-24)), Math.max(1,Math.min(vp.height-24,view.scroller.clientHeight/view.scale-24)));
+      // Pasted pictures centre on the spot; Insert image puts its corner at the clicked point, as before.
+      const ox = corner ? 0 : size.w/2, oy = corner ? 0 : size.h/2;
+      const place = { page: spot.page, x: Math.max(0, Math.min(x - ox + i * 14, vp.width - size.w)), y: Math.max(0, Math.min(y - oy + i * 14, vp.height - size.h)), ...size };
       const annot = makeImageAnnot(place.page, asset, place.x, place.y, place.w, place.h, this.authorName());
       session.addAnnots(place.page, [annot], 'Paste image');
       last = { page: place.page, annot };
@@ -1901,7 +2126,7 @@ export class App {
     const { page, annot } = last;
     if (this.session === session) {
       this.tools.useReadingTool();
-      this.viewer.goTo(session.pages.indexOf(page));
+      if (!this.viewer.views.has(page.id)) this.viewer.goTo(session.pages.indexOf(page));
       // Wait a frame so the page exists on screen before selecting.
       requestAnimationFrame(() => requestAnimationFrame(() => { if (this.session === session && session.pages.includes(page)) { this.viewer.select(page.id, annot.id); this.onSelection(); } }));
     }
@@ -1927,13 +2152,13 @@ export class App {
     return 'gemini';
   }
 
-  private pasteText(text: string) {
-    const session = this.session!;
-    const page = session.pages[this.viewer.current];
+  private pasteText(text: string, spot = this.pasteSpot()) {
+    if (!spot || !this.sessions.includes(spot.session) || !spot.session.pages.includes(spot.page)) return;
+    const { session, page } = spot;
     const vp = viewportFor(page, 1);
     const w = Math.min(360, vp.width - 72);
     const lines = Math.ceil(text.length / 55) + (text.match(/\n/g)?.length ?? 0);
-    const a = makeImageAnnot(page, { blob: new Blob(), original: new Blob(), width: 1, height: 1, theme: 'original', style: 'neutral', keepPhotos: true }, (vp.width - w) / 2, vp.height / 3, w, Math.min(vp.height / 2, lines * 17 + 12));
+    const a = makeImageAnnot(page, { blob: new Blob(), original: new Blob(), width: 1, height: 1, theme: 'original', style: 'neutral', keepPhotos: true }, Math.max(0,Math.min(toScreen(vp,...spot.point)[0]-w/2,vp.width-w)), Math.max(0,Math.min(toScreen(vp,...spot.point)[1]-Math.min(vp.height/2,lines*17+12)/2,vp.height-Math.min(vp.height/2,lines*17+12))), w, Math.min(vp.height / 2, lines * 17 + 12));
     const annot: Annot = { ...a, kind: 'text', image: undefined, text, contents: text, fontSize: 12, color: '#111111', textColor: '#111111', author: this.authorName() };
     session.addAnnots(page, [annot], 'Paste text');
     this.tools.useReadingTool();
@@ -1941,12 +2166,17 @@ export class App {
     this.onSelection();
   }
 
-  private pasteClip() {
-    const session = this.session!;
-    const page = session.pages[this.viewer.current];
-    const copies = this.clip!.annots.map(annot => {
+  private pasteClip(spot = this.pasteSpot()) {
+    if (!spot || !this.clip || !this.sessions.includes(spot.session) || !spot.session.pages.includes(spot.page)) return;
+    const { session, page } = spot;
+    const vp = viewportFor(page,1), point = toScreen(vp,...spot.point);
+    const source = this.clip!.annots, box = source.map(a => annotBounds(a));
+    const bounds = [Math.min(...box.map(b=>b[0])),Math.min(...box.map(b=>b[1])),Math.max(...box.map(b=>b[2])),Math.max(...box.map(b=>b[3]))];
+    const width = bounds[2]-bounds[0], height = bounds[3]-bounds[1], k = Math.min(1,(vp.width-16)/Math.max(1,width),(vp.height-16)/Math.max(1,height));
+    const target = placeBox(page,Math.max(0,Math.min(point[0]-width*k/2,vp.width-width*k)),Math.max(0,Math.min(point[1]-height*k/2,vp.height-height*k)),Math.max(0,Math.min(point[0]-width*k/2,vp.width-width*k))+width*k,Math.max(0,Math.min(point[1]-height*k/2,vp.height-height*k))+height*k).rect;
+    const copies = source.map(annot => {
       const r = annot.rect;
-      return remapAnnot({ ...annot, id: uid(), ghost: undefined, importedFrom: undefined }, r, [r[0] + 14, r[1] - 14, r[2] + 14, r[3] - 14]);
+      return remapAnnot({ ...annot, id: uid(), ghost: undefined, importedFrom: undefined }, bounds, target);
     });
     session.addAnnots(page, copies, copies.length > 1 ? 'Paste objects' : 'Paste');
     copies.forEach((c, i) => (i ? this.viewer.toggleSelect(page.id, c.id) : this.viewer.select(page.id, c.id)));
@@ -1956,7 +2186,7 @@ export class App {
 
   async insertImage(spot?: PageSpot) {
     const files = await pickFiles('image/*', true);
-    if (files.length) await this.pasteImages(files, undefined, spot);
+    if (files.length) await this.pasteImages(files, undefined, spot ?? this.pasteSpot(), !!spot);
   }
 
   private insertNote(spot: PageSpot) {
@@ -2018,9 +2248,13 @@ export class App {
         { label: 'Insert image…', icon: 'stamper', run: safe(() => this.insertImage(spot), 'Inserting the image') },
         { label: 'Insert note', icon: 'note', run: () => this.insertNote(spot) },
         { label: 'Insert voice note…', icon: 'mic', run: safe(() => this.voiceNoteCmd(spot), 'Recording the voice note') },
+        { label: 'Insert video note…', icon: 'video', run: safe(() => this.videoNoteCmd(spot), 'Recording the video note') },
+        { label: 'When this page opens…', icon: 'pageOpen', run: safe(() => this.pageOpenCmd(session.pages.indexOf(page)), 'Page action') },
         null,
-        { label: 'Paste', icon: 'paste', key: 'Ctrl+V', run: () => this.pasteFromClipboard() },
+        { label: 'Paste', icon: 'paste', key: 'Ctrl+V', run: () => this.pasteFromClipboard(spot) },
         null,
+        { label: 'Insert page after (same size)', icon: 'plus', run: () => this.insertBlank(at) },
+        { label: 'Insert page before (same size)', icon: 'plus', run: () => this.insertBlank(at, true) },
         { label: 'Rotate page right', icon: 'rotR', run: () => session.rotatePages([page.id], 90) },
         { label: 'Rotate page left', icon: 'rotL', run: () => session.rotatePages([page.id], -90) },
         { label: 'Bookmark this page', icon: 'bookmark', run: () => { session.bookmarks.push({ id: uid(), pageId: page.id, title: `Page ${at + 1}` }); session.markDirty(); toast('Bookmarked.', 'ok'); } },
@@ -2043,7 +2277,8 @@ export class App {
       { label: `Duplicate ${word}`, icon: 'copy', run: () => this.duplicatePages() },
       { label: `Extract ${word} to a file`, icon: 'extract', run: safe(() => this.extractPages(), 'Extracting') },
       null,
-      { label: 'Insert blank page after', icon: 'plus', run: () => this.insertBlank() },
+      { label: 'Insert page after (same size)', icon: 'plus', run: () => this.insertBlank(this.session!.pages.indexOf(page)) },
+      { label: 'Insert page before (same size)', icon: 'plus', run: () => this.insertBlank(this.session!.pages.indexOf(page), true) },
       { label: 'Insert from file after', icon: 'insertFile', run: safe(() => this.insertFromFile(), 'Inserting') },
       null,
       { label: `Delete ${word}`, icon: 'trash', danger: true, run: safe(() => this.deletePages(), 'Deleting') },
@@ -2117,7 +2352,7 @@ export class App {
     }
     if (ctrl && e.code === 'KeyC') {
       const chosen = this.viewer.selectedAnnots();
-      if (chosen && !window.getSelection()?.toString()) { this.clip = { annots: [...chosen.annots], pageId: chosen.page.id }; e.preventDefault(); }
+      if (chosen && !window.getSelection()?.toString()) { this.clip = { annots: [...chosen.annots], pageId: chosen.page.id }; void navigator.clipboard.writeText('Meletiq copied objects').catch(() => {}); e.preventDefault(); }
       return;
     }
     if (ctrl) return;
@@ -2235,10 +2470,10 @@ export class App {
   /** One screen down or up, keeping a strip of the last screen in view for context. */
   private scrollScreen(v: Viewer, dir: number) {
     const sc = v.scroller;
-    if (v.layout !== 'continuous') {
-      const atEnd = dir > 0 ? sc.scrollTop + sc.clientHeight >= sc.scrollHeight - v.bottomInset - 2 : sc.scrollTop <= 1;
-      if (atEnd) { v.goTo(Math.max(0, Math.min((this.session?.pages.length ?? 1) - 1, v.current + dir * (v.layout === 'facing' ? 2 : 1)))); return; }
-    }
+    if (v.layout !== 'single') { v.glidePage(dir > 0 ? 1 : -1); return; }
+    // One page at a time: scroll within it, then turn to the next.
+    const atEnd = dir > 0 ? sc.scrollTop + sc.clientHeight >= sc.scrollHeight - v.bottomInset - 2 : sc.scrollTop <= 1;
+    if (atEnd) { v.goTo(Math.max(0, Math.min((this.session?.pages.length ?? 1) - 1, v.current + dir))); return; }
     sc.scrollBy({ top: dir * Math.max(40, sc.clientHeight - 48), behavior: 'smooth' });
   }
 
@@ -2280,16 +2515,34 @@ export class App {
     switch (id) {
       case 'next-tab': case 'prev-tab':
         {
-          const tabs = this.sessions.filter(s => (this.paneOf.get(s) ?? 0) === this.activePane);
-          if (tabs.length > 1) {
-            const i = tabs.indexOf(this.session!);
-            this.activate(tabs[(i + (id === 'prev-tab' ? -1 : 1) + tabs.length) % tabs.length]);
+          // Like Alt+Tab: one press goes to the last tab used; more presses while Ctrl is held go further back.
+          if (!this.tabCycle) {
+            const tabs = this.sessions.filter(s => (this.paneOf.get(s) ?? 0) === this.activePane);
+            const list = [...this.recentTabs.filter(s => tabs.includes(s)), ...tabs.filter(s => !this.recentTabs.includes(s))];
+            if (this.session && list.includes(this.session)) list.splice(list.indexOf(this.session), 1), list.unshift(this.session);
+            if (list.length < 2) return;
+            this.tabCycle = { list, i: 0 };
           }
+          const c = this.tabCycle, n = c.list.length;
+          c.i = (c.i + (id === 'prev-tab' ? -1 : 1) + n) % n;
+          const target = c.list[c.i];
+          if (this.sessions.includes(target)) this.activate(target, true);
         }
         return;
       case 'first-page': if (s) this.viewer.goTo(0); return;
       case 'last-page': if (s) this.viewer.goTo(s.pages.length - 1); return;
-      case 'go-to-page': if (s) { this.pageEditor.close(); this.pageInput.focus(); this.pageInput.select(); } return;
+      case 'go-to-page': if (s) {
+        this.pageEditor.close();
+        // With the controls set to Hidden, Ctrl+G shows them and Ctrl+G again hides them (until the app closes).
+        if (getSettings().pageControls === 'hidden') {
+          this.peekControls = !this.peekControls; this.refresh(false);
+          if (!this.peekControls) {
+            if (this.pageControls.contains(document.activeElement) || this.zoomControls.contains(document.activeElement)) this.viewer.scroller.focus({ preventScroll: true });
+            return;
+          }
+        }
+        this.pageInput.focus(); this.pageInput.select();
+      } return;
       case 'view-back': if (s) this.viewer.back(); return;
       case 'view-forward': if (s) this.viewer.forward(); return;
       case 'zoom-in': this.zoomBy(1.18); return;
@@ -2303,6 +2556,7 @@ export class App {
       case 'strikeout': toolIn('edit', 'strikeout'); return;
       case 'squiggly': toolIn('edit', 'squiggly'); return;
       case 'ink': toolIn('edit', 'pen'); return;
+      case 'temporary-ink': toolIn('edit', 'temporary-ink'); return;
       case 'eraser': toolIn('edit', 'eraser'); return;
       case 'marker': toolIn('edit', 'marker'); return;
       case 'textbox': toolIn('edit', 'text'); return;
@@ -2316,7 +2570,7 @@ export class App {
       case 'signature': if (s) { if (this.mode !== 'edit') this.setMode('edit'); void this.chooseSignature().catch(err => reportError('Signature', err)); } return;
       case 'cut': {
         const chosen = this.viewer.selectedAnnots();
-        if (chosen && s) { this.clip = { annots: [...chosen.annots], pageId: chosen.page.id }; this.deleteSelection(); }
+        if (chosen && s) { this.clip = { annots: [...chosen.annots], pageId: chosen.page.id }; void navigator.clipboard.writeText('Meletiq copied objects').catch(()=>{}); this.deleteSelection(); }
         return;
       }
       case 'undo': s?.undo(); return;
@@ -2470,7 +2724,7 @@ export class App {
     return this.saveSession(session, saveAs);
   }
 
-  private saveSession(session: Session, saveAs = false): Promise<boolean> {
+  saveSession(session: Session, saveAs = false): Promise<boolean> {
     const current = this.saves.get(session);
     if (current) { current.again = true; current.saveAs ||= saveAs; return current.promise; }
     const job = { promise: Promise.resolve(false), again: false, saveAs: false };
@@ -2518,6 +2772,8 @@ export class App {
         if (!next) return false;
         dest = next;
       }
+      // Remembered as made on this PC, so its own buttons and page actions run when it is opened again.
+      await rememberSaved(snapshot, blob);
       if (dest !== 'download') await this.afterSave(session, dest, revision);
       else { session.dirty = session.revision !== revision; session.emit({ kind: 'meta' }); }
       if (!session.dirty) void dropJournal(session.id);
@@ -2615,20 +2871,18 @@ export class App {
     s.setPages(next, 'Duplicate page');
   }
 
-  insertBlank() {
-    const s = this.session;
-    if (!s) return;
-    const at = this.viewer.current;
-    const cur = s.pages[at];
-    const vp = viewportFor(cur, 1);
-    const next = [...s.pages];
-    next.splice(at + 1, 0, s.blankPage(vp.width, vp.height));
-    s.setPages(next, 'Insert blank page');
-    this.viewer.goTo(at + 1);
+  async insertBlank(at = this.viewer.current, before = false) {
+    const s = this.session, page = s?.pages[at]; if (!s || !page) return;
+    const defaults = await this.pageDefaults(s,page);
+    if (!this.sessions.includes(s) || !s.pages.includes(page)) return;
+    const added = await s.addSource(makePaperPdf({title:'Page', ...defaults, paper:defaults.paper ?? 'blank', pages:1}), 'New page.pdf');
+    if (!this.sessions.includes(s) || !s.pages.includes(page)) return;
+    const pos = s.pages.indexOf(page) + (before ? 0 : 1), next = [...s.pages]; next.splice(pos,0,...added);
+    s.setPages(next,'Insert page'); toast('Added page. Ctrl+Z to undo.','ok');
   }
 
   /** The page editor opened or closed. */
-  onPagesView() { this.syncRibbon(); }
+  onPagesView() { this.refresh(false); }
 
   /** Pages from PDFs or pictures, inserted at this position. */
   async insertFilesAt(accept: string, at: number) {
@@ -2889,6 +3143,77 @@ export class App {
     this.tools.setTool('attach');
   }
 
+  /** Records a video explanation, lets you watch it back, then it is pinned like any file. */
+  async videoNoteCmd(spot?: PageSpot) {
+    const got = await recordVideo();
+    if (!got) return;
+    const when = new Date();
+    const stamp = `${when.toLocaleDateString(undefined, { day: 'numeric', month: 'short' })} ${when.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}`;
+    const attachment = { name: `Video note ${stamp.replace(/[\\/:*?"<>|]/g, '-')}.${videoExtension(got.blob.type)}`, mime: got.blob.type, blob: got.blob, video: true };
+    if (spot) {
+      if (!this.sessions.includes(spot.session) || !spot.session.pages.includes(spot.page)) return;
+      const [x, y] = spot.point;
+      const a: Annot = { id: uid(), kind: 'attachment', rect: [x - 10, y - 12, x + 10, y + 12], attachment, contents: attachment.name, opacity: 1, width: .75, color: '#ffd3dc', author: this.authorName(), created: Date.now() };
+      spot.session.addAnnots(spot.page, [a], 'Add video note');
+      if (this.session === spot.session) { this.tools.useReadingTool(); this.viewer.select(spot.page.id, a.id); this.onSelection(); }
+      return;
+    }
+    this.pendingAttachment = attachment;
+    this.tools.setTool('attach');
+  }
+
+  /** Buttons, page-open actions and scripts inside PDFs reach the app through these. */
+  private installPdfScripts() {
+    installScripts({
+      goTo: (session, index) => { const pane = this.panes.find(p => p.session === session); pane?.viewer.goTo(index); },
+      openUrl: url => {
+        if (!/^(https?:|mailto:)/i.test(url)) { toast('This PDF tried to open an address that is not a web page. It was not opened.', 'info'); return; }
+        window.open(url, '_blank', 'noopener');
+      },
+      playFile: (session, name) => this.playPinnedFile(session, name),
+      message: text => { void alertDialog('Message from this PDF', text); },
+      print: session => { if (session === this.session) void this.print(); },
+      redraw: session => { for (const pane of this.panes) if (pane.session === session) { for (const v of pane.viewer.views.values()) v.needsRender = true; pane.viewer.schedule(); } },
+    });
+  }
+
+  /**
+   * Plays a file pinned in this PDF, found by its name: a video or voice note, or any file. Pages not
+   * shown yet are read for it, and files attached to the whole document are searched too.
+   */
+  async playPinnedFile(session: Session, name: string) {
+    const want = name.trim().toLowerCase();
+    const find = () => { for (const p of session.pages) { const a = p.annots.find(x => x.attachment?.name.toLowerCase() === want); if (a) return { p, a }; } return null; };
+    let hit = find();
+    if (!hit) {
+      for (const page of session.pages) {
+        if (page.ghostsLoaded || !page.source) continue;
+        try { const pdfPage = await session.pdfPage(page); if (pdfPage) await loadGhosts(session, page, pdfPage); } catch { /* A damaged page is skipped. */ }
+        if ((hit = find())) break;
+      }
+    }
+    if (hit) {
+      if (this.session !== session) { this.activate(session); await new Promise(r => requestAnimationFrame(r)); }
+      this.openAttachment(hit.a);
+      return;
+    }
+    for (const src of session.sources.values()) {
+      const all = await src.pdf.getAttachments().catch(() => null) as Record<string, { filename?: string; content?: Uint8Array }> | null;
+      const f = Object.values(all ?? {}).find(x => x.filename?.toLowerCase() === want);
+      if (!f?.content) continue;
+      const video = /\.(mp4|m4v|mov|mkv)$/i.test(want) || (/\.webm$/i.test(want) && !/^voice note/i.test(want));
+      const audio = !video && /\.(webm|ogg|oga|opus|mp3|wav|m4a|aac)$/i.test(want);
+      const blob = new Blob([f.content as BlobPart], { type: video ? (/\.webm$/i.test(want) ? 'video/webm' : 'video/mp4') : audio ? 'audio/webm' : 'application/octet-stream' });
+      const at = { x: innerWidth / 2 - 200, y: innerHeight / 3 };
+      const actions = { save: () => downloadBlob(blob, f.filename!), remove: () => toast('Files attached to the whole document are removed from the Attachments panel.', 'info') };
+      if (video) showVideoPlayer(blob, f.filename!, at, actions);
+      else if (audio) showVoicePlayer(blob, f.filename!, at, actions);
+      else downloadBlob(blob, f.filename!);
+      return;
+    }
+    toast(`“${name}” is not pinned in this PDF, so it could not be played.`, 'info');
+  }
+
   /** The bytes of a pinned file, whether it was added now or was already in the PDF. */
   private async attachmentBlob(a: Annot): Promise<Blob | null> {
     const f = a.attachment;
@@ -2903,7 +3228,7 @@ export class App {
     const bytes = got instanceof Uint8Array ? got : got?.content;
     if (!bytes) return null;
     // Kept on the note, so it plays at once next time and is saved again if the note is moved.
-    f.blob = new Blob([bytes as BlobPart], { type: f.mime || (f.voice ? 'audio/webm' : '') });
+    f.blob = new Blob([bytes as BlobPart], { type: f.mime || (f.voice ? 'audio/webm' : f.video ? 'video/webm' : '') });
     return f.blob;
   }
 
@@ -2912,13 +3237,13 @@ export class App {
       const f = a.attachment;
       const blob = await this.attachmentBlob(a);
       if (!f || !blob) { toast('This file could not be read from the PDF. The Attachments panel lists files saved with the document.', 'info'); this.panels.show('attachments'); return; }
-      if (!f.voice) { downloadBlob(blob, f.name); return; }
+      if (!f.voice && !f.video) { downloadBlob(blob, f.name); return; }
       const s = this.session;
       const page = s?.pages.find(p => p.annots.includes(a));
       const v = page ? this.viewer.views.get(page.id) : undefined;
       const node = v?.annotsG.querySelector(`[data-id="${a.id}"]`)?.getBoundingClientRect();
       const at = node ? { x: node.left, y: node.bottom } : { x: innerWidth / 2 - 140, y: innerHeight / 2 };
-      showVoicePlayer(blob, f.name.replace(/\.[^.]+$/, ''), at, {
+      (f.video ? showVideoPlayer : showVoicePlayer)(blob, f.name.replace(/\.[^.]+$/, ''), at, {
         save: () => downloadBlob(blob, f.name),
         remove: () => { if (s && page) { const now = page.annots.find(x => x.id === a.id); if (now) { this.viewer.select(null); s.removeAnnot(page, now); this.onSelection(); } } },
       });
@@ -3135,7 +3460,45 @@ export class App {
     try { localStorage.setItem('pdfy.measure', JSON.stringify(this.measure)); } catch { /* Storage may be off. */ }
   }
 
-  private async askField(type: string): Promise<{ name: string; options?: string[] } | null> {
+  /** Names of video and voice notes and other files pinned in this document, for buttons to play. */
+  private pinnedFiles(session: Session): string[] {
+    const names = new Set<string>();
+    for (const p of session.pages) for (const a of p.annots) if (a.attachment?.name) names.add(a.attachment.name);
+    for (const a of session.attachments) names.add(a.name);
+    // Notes recorded most recently first: the one just made is the likely choice.
+    return [...names].reverse();
+  }
+
+  /** Choose what happens when a page is shown. */
+  async pageOpenCmd(index = this.viewer.current) {
+    const s = this.session;
+    const page = s?.pages[index];
+    if (!s || !page) return;
+    const now = page.openAction !== undefined ? page.openAction : await fileOpenAction(s, index);
+    const got = await actionDialog({ title: `When page ${index + 1} opens`, action: now, files: this.pinnedFiles(s), pages: s.pages.length });
+    if (!got) return;
+    s.setOpenAction(page, got.action);
+    toast(got.action ? `Page ${index + 1}: ${describeAction(got.action)} when it opens. Save to keep it in the PDF.` : `Nothing happens now when page ${index + 1} opens.`, 'ok');
+  }
+
+  /** Change a button made here: its caption and what it does. */
+  async editButton(page: PageRef, a: Annot) {
+    const s = this.session;
+    if (!s || !a.field) return;
+    const got = await actionDialog({ title: 'Button', button: true, label: a.field.label, action: a.field.action, files: this.pinnedFiles(s), pages: s.pages.length });
+    if (!got?.action) return;
+    const now = page.annots.find(x => x.id === a.id);
+    if (now?.field) s.replaceAnnot(page, now, { ...now, field: { ...now.field, label: got.label, action: got.action } }, 'Change button');
+  }
+
+  private async askField(type: string): Promise<{ name: string; options?: string[]; label?: string; action?: PdfAction } | null> {
+    if (type === 'button') {
+      const s = this.session;
+      if (!s) return null;
+      const got = await actionDialog({ title: 'Add button', button: true, files: this.pinnedFiles(s), pages: s.pages.length });
+      if (!got?.action) return null;
+      return { name: `button_${Date.now().toString(36).slice(-5)}`, label: got.label, action: got.action };
+    }
     const fields: Field[] = [{ key: 'name', label: 'Field name', type: 'text', value: `${type}_${Date.now().toString(36).slice(-4)}`, hint: 'Must be unique in the document.' }];
     if (type === 'dropdown' || type === 'list') fields.push({ key: 'options', label: 'Choices, one per line', type: 'textarea', value: 'Option 1\nOption 2' });
     if (type === 'radio') fields.push({ key: 'options', label: 'Value when chosen', type: 'text', value: 'Yes' });
@@ -3633,8 +3996,81 @@ export class App {
       { label: 'Add to collection…', icon: 'folder', run: () => this.addToCollection(s) },
       s.collectionId ? { label: 'Remove from group', icon: 'folder', run: () => this.moveToCollection(s, null) } : null,
       { label: 'Close', icon: 'close', key: keyLabel('close-tab'), run: () => this.closeSession(s) },
-      siblings.length > 1 ? { label: 'Close the others', icon: 'close', run: async () => { for (const o of siblings) if (o !== s) await this.closeSession(o); } } : null,
-    ].filter(Boolean) as MenuItem[]);
+      siblings.length > 1 ? { label: 'Close the others', icon: 'close', run: () => this.closeTabs(siblings.filter(o => o !== s)) } : null,
+      siblings.indexOf(s) < siblings.length - 1 ? { label: 'Close tabs to the right', icon: 'close', run: () => this.closeTabs(siblings.slice(siblings.indexOf(s) + 1)) } : null,
+      null, {label:this.splitView?'Close all on this side':'Close all',icon:'close',run:()=>this.closeTabs(siblings)},
+    ]);
+  }
+
+  private async closeTabs(tabs: Session[]) {
+    for (const tab of [...tabs]) { await this.closeSession(tab); if (this.sessions.includes(tab)) break; }
+  }
+
+  private scheduleWorkspace() {
+    if (this.restoringWorkspace || this.exiting) return;
+    clearTimeout(this.workspaceTimer);
+    this.workspaceTimer = window.setTimeout(() => { void this.persistWorkspace(); }, 200);
+  }
+
+  async persistWorkspace() {
+    if (this.restoringWorkspace || this.exiting) return;
+    clearTimeout(this.workspaceTimer);
+    const tabs = this.sessions.filter(s => s.handle);
+    const state: Workspace = {
+      tabs: tabs.map(s => {
+        const pane = this.paneOf.get(s) ?? 0, viewer = this.panes[pane].viewer;
+        return { handle: s.handle!, pane, view: viewer.session === s ? viewer.viewState() : this.tabViewStates.get(s) };
+      }),
+      selected: [tabs.indexOf(this.panes[0].session!), tabs.indexOf(this.panes[1]?.session!)],
+      activePane: this.activePane, split: this.splitView,
+    };
+    this.workspaceWrites = this.workspaceWrites.catch(() => {}).then(() => writeWorkspace(state)).catch(err => console.warn('Last session', err));
+    await this.workspaceWrites;
+  }
+
+  /** First start after updating from a version that did not save the session: older versions put every
+   *  tab in Recently closed when the window closed, so the files closed together last are that session. */
+  private async lastExitTabs(): Promise<Workspace | null> {
+    const closed = (await listClosed().catch(() => [] as ClosedFile[])).filter(c => c.handle);
+    const burst: ClosedFile[] = [];
+    for (const c of closed) {
+      if (burst.length && burst[burst.length - 1].closedAt - c.closedAt > 60_000) break;
+      burst.push(c);
+    }
+    if (!burst.length) return null;
+    burst.sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    return { tabs: burst.map(c => ({ handle: c.handle!, pane: 0 })), selected: [0, -1], activePane: 0, split: false };
+  }
+
+  async restoreWorkspace() {
+    if (!getSettings().reopenSession) return;
+    const state = (await readWorkspace()) ?? await this.lastExitTabs();
+    if (!state?.tabs?.length) return;
+    if (state.split && !this.splitView) this.toggleSplitView();
+    const opened = new Map<number, Session>();
+    let skipped = 0, slow = 0; const initial = this.session;
+    for (const [i, tab] of state.tabs.entries()) {
+      try {
+        const handle = await readableHandle(tab.handle, true);
+        if (!handle) { skipped++; continue; }
+        const s = await this.openPdfBlob(await handle.getFile(), handle.name, handle, state.split ? tab.pane : 0, true, done => {
+          if (done) { if (tab.view && getSettings().reopenAtLastPage) this.tabViewStates.set(done, tab.view); this.drawTabs(); }
+          else toast(`“${handle.name}” could not be reopened.`, 'info');
+        });
+        if (!s) { if (this.lastOpenLate) slow++; else skipped++; continue; }
+        opened.set(i, s);
+        if (tab.view && getSettings().reopenAtLastPage) this.tabViewStates.set(s, tab.view);
+      } catch { skipped++; }
+    }
+    const order = [...opened.values()];
+    this.sessions = [...order, ...this.sessions.filter(s => !order.includes(s))];
+    const userOpened = this.session !== initial;
+    if (skipped) toast(`${skipped} file${skipped===1 ? "" : "s"} could not be reopened.`, "info");
+    if (slow) toast(`${slow} large file${slow===1 ? " is" : "s are"} still opening; ${slow===1 ? "its tab appears" : "their tabs appear"} when ready.`, "info");
+    if (userOpened) { this.drawTabs(); this.refresh(); return; }
+    for (const index of state.selected) { const s = opened.get(index); if (s) this.activate(s); }
+    this.focusPane(state.activePane === 1 && this.splitView ? 1 : 0);
+    this.drawTabs(); this.refresh();
   }
 
   /** The file on disk a tab came from: its handle, or the dropped or pasted file itself. Never a generated or converted one. */

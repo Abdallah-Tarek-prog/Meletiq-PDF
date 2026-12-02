@@ -231,6 +231,29 @@ await test('Boxes still resize by their eight handles and move by dragging', asy
   ok(after.rect[0] > grown.rect[0] + 10, 'dragging the box in Pan moves it');
 });
 
+await test('A frame drawn around a text box gives way to the text pressed inside it', async () => {
+  const s = await open();
+  app.setMode('view'); app.tools.setTool('hand');
+  const page = s.pages[app.viewer.current];
+  const text = annot('text', { rect: [220, 640, 320, 670], text: 'Important', fontSize: 14, textColor: '#000000', width: 0 });
+  const frame = annot('rect', { rect: [200, 620, 340, 690] });
+  // The frame is drawn last, so it sits on top.
+  s.addAnnots(page, [text, frame], 'Add framed text');
+  await wait(60);
+  const [tx, ty] = screen(page, 270, 655);
+  await click(tx, ty);
+  ok(app.viewer.selectedAnnot()?.annot.id === text.id, `pressing the words chose ${app.viewer.selectedAnnot()?.annot.kind}, not the text box`);
+  app.viewer.select(null);
+  const [fx, fy] = screen(page, 202, 655);
+  await click(fx, fy);
+  ok(app.viewer.selectedAnnot()?.annot.id === frame.id, 'pressing the outline still chooses the frame');
+  app.viewer.select(null);
+  const [ex, ey] = screen(page, 208, 682);
+  await click(ex, ey);
+  ok(app.viewer.selectedAnnot()?.annot.id === frame.id, 'pressing inside the frame where nothing else is chooses the frame');
+  s.dirty = false;
+});
+
 await test('Pan selects text by default, Space pans over text, and Ctrl selects objects', async () => {
   const s = await open();
   app.setMode('view'); app.tools.setTool('hand');
@@ -455,31 +478,34 @@ await test('Pinch zoom is continuous, holds the spot under the pointer, and goes
   };
   const before = spotAt();
   const wheel = (deltaY, extra = {}) => { const e = new WheelEvent('wheel', { deltaY, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true, ...extra }); sc.dispatchEvent(e); return e; };
-  const s0 = app.viewer.scale;
-  wheel(3.9); const a = app.viewer.scale / s0;
-  const s1 = app.viewer.scale;
-  wheel(4.15); const b = app.viewer.scale / s1;
+  const s0 = (app.viewer.zoomScale ?? app.viewer.scale);
+  wheel(3.9); const a = (app.viewer.zoomScale ?? app.viewer.scale) / s0;
+  const s1 = (app.viewer.zoomScale ?? app.viewer.scale);
+  wheel(4.15); const b = (app.viewer.zoomScale ?? app.viewer.scale) / s1;
   ok(Math.abs(Math.log(a) / 3.9 - Math.log(b) / 4.15) < 1e-6, `pinch steps jump: ${a} then ${b}`);
   // While the page is wider than the window, the spot holds both ways.
   const same = (p, q, both) => p && q && p.id === q.id && Math.abs(p.fy - q.fy) < 0.01 && (!both || Math.abs(p.fx - q.fx) < 0.01);
   ok(same(spotAt(), before, true), `a small pinch moved the spot: ${JSON.stringify(spotAt())} from ${JSON.stringify(before)}`);
+  app.viewer.finishZoom?.();
   // Below fit width the page is centred, so only its height can hold the spot.
   for (let i = 0; i < 30; i++) wheel(6.5);
-  ok(app.viewer.scale < app.viewer.fitScale() * 0.9, `did not zoom out below fit width: ${app.viewer.scale}`);
+  app.viewer.finishZoom?.();
+  ok((app.viewer.zoomScale ?? app.viewer.scale) < app.viewer.fitScale() * 0.9, `did not zoom out below fit width: ${(app.viewer.zoomScale ?? app.viewer.scale)}`);
   ok(same(spotAt(), before, false), `the spot drifted from ${JSON.stringify(before)} to ${JSON.stringify(spotAt())}`);
   const pg = [...app.viewer.views.values()].find(v => v.page.id === before.id).el.getBoundingClientRect();
   ok(Math.abs((pg.left + pg.right) / 2 - (host.left + sc.clientWidth / 2)) < 2, 'a narrow page stays centred');
   for (let i = 0; i < 30; i++) wheel(-6.5);
-  for (let i = 0; i < 80 && app.viewer.scale < 3 * Math.exp(-0.0805) * 0.999; i++) wheel(-1);
+  for (let i = 0; i < 80 && (app.viewer.zoomScale ?? app.viewer.scale) < 3 * Math.exp(-0.0805) * 0.999; i++) wheel(-1);
+  app.viewer.finishZoom?.();
   ok(same(spotAt(), before, false), `the spot drifted zooming back in: ${JSON.stringify(spotAt())}`);
-  ok(app.viewer.scale > app.viewer.fitScale() && sc.scrollWidth > sc.clientWidth, 'zoomed in, the page reaches past the window sideways');
+  ok((app.viewer.zoomScale ?? app.viewer.scale) > app.viewer.fitScale() && sc.scrollWidth > sc.clientWidth, 'zoomed in, the page reaches past the window sideways');
   // Every pinch pixel zooms at the same rate, around 50 px as everywhere else, in both directions.
   const rate = (deltas, extra) => deltas.map(d => {
     app.viewer.setScale(2);
-    const start = app.viewer.scale;
+    const start = (app.viewer.zoomScale ?? app.viewer.scale);
     wheel(d, extra);
-    ok(app.viewer.scale > 0.11 && app.viewer.scale < 7.9, 'hit the zoom limit');
-    return -Math.log(app.viewer.scale / start) / d;
+    ok((app.viewer.zoomScale ?? app.viewer.scale) > 0.11 && (app.viewer.zoomScale ?? app.viewer.scale) < 7.9, 'hit the zoom limit');
+    return -Math.log((app.viewer.zoomScale ?? app.viewer.scale) / start) / d;
   });
   const pinchRates = rate([49.5, 50, 50.5, -49.5, -50, -50.5, 3, 120]);
   ok(pinchRates.every(r => Math.abs(r - pinchRates[0]) < 1e-9), `pinch zoom per pixel varies: ${pinchRates.map(r => r.toFixed(5))}`);
@@ -499,18 +525,18 @@ await test('Pinch zoom is continuous, holds the spot under the pointer, and goes
   await until(() => sc.scrollTop !== top0 && sc.scrollLeft !== left0, 2000, 'scrolling both ways');
   await wait(250);
   ok(sc.scrollTop - top0 > 50 && sc.scrollLeft - left0 > 30, `scrolled ${sc.scrollLeft - left0} sideways and ${sc.scrollTop - top0} down`);
-  ok(Math.abs(app.viewer.scale - 3) < 1e-9, 'scrolling changed the zoom');
+  ok(Math.abs((app.viewer.zoomScale ?? app.viewer.scale) - 3) < 1e-9, 'scrolling changed the zoom');
   // With "the wheel zooms" on, a touchpad still scrolls; a mouse wheel click zooms.
   const saved = localStorage.getItem('pdfy.settings');
   localStorage.setItem('pdfy.settings', JSON.stringify({ wheelZooms: true }));
   try {
-    const z = app.viewer.scale;
+    const z = (app.viewer.zoomScale ?? app.viewer.scale);
     const pad = new WheelEvent('wheel', { deltaY: 12.5, deltaX: 3.25, clientX: x, clientY: y, bubbles: true, cancelable: true });
     sc.dispatchEvent(pad);
-    ok(!pad.defaultPrevented && app.viewer.scale === z, 'a touchpad scroll zoomed');
+    ok(!pad.defaultPrevented && (app.viewer.zoomScale ?? app.viewer.scale) === z, 'a touchpad scroll zoomed');
     const notch = new WheelEvent('wheel', { deltaY: 100, clientX: x, clientY: y, bubbles: true, cancelable: true });
     sc.dispatchEvent(notch);
-    ok(notch.defaultPrevented && app.viewer.scale < z && app.viewer.scale > z * 0.75, `a wheel click zoomed to ${app.viewer.scale / z}`);
+    ok(notch.defaultPrevented && (app.viewer.zoomScale ?? app.viewer.scale) < z && (app.viewer.zoomScale ?? app.viewer.scale) > z * 0.75, `a wheel click zoomed to ${(app.viewer.zoomScale ?? app.viewer.scale) / z}`);
   } finally {
     if (saved === null) localStorage.removeItem('pdfy.settings'); else localStorage.setItem('pdfy.settings', saved);
   }

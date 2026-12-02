@@ -60,7 +60,7 @@ await test('Bulk ink editing shows style controls and changes every selected str
   s.undo(); ok(p.annots.map(a => a.width).join() === '2,4,2', 'bulk width must undo in one step');
   s.redo(); ok(p.annots.every(a => a.width === 6), 'bulk width did not redo');
   document.querySelector('.style-bar [aria-label="Colour #1a56db"]').click(); await wait(60);
-  await change('Opacity', '0.4');
+  await change('Opacity', '40'); // The opacity control is a 1–100 slider now.
   ok(p.annots.every(a => a.color === '#1a56db' && a.opacity === .4), 'bulk ink colour/opacity failed');
   await window.__shot('bulk-ink-properties');
 });

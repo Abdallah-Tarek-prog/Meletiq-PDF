@@ -1,4 +1,6 @@
+import { rememberSaved } from './features/scripts';
 import { App } from './app';
+import { installAgentConnector } from './features/agents';
 import * as jobs from './core/jobs';
 import * as engine from './core/engine';
 import { Session } from './core/session';
@@ -30,6 +32,9 @@ import * as library from './features/library';
 import { makePaperPdf } from './ui/createdoc';
 import { GUIDE_VERSION } from './ui/guide';
 import { onUpdateMessage } from './features/updates';
+import { getSettings, saveSettings } from './core/settings';
+import { readWorkspace } from './features/workspace';
+import { erasePath } from './core/ink';
 
 // Last line of defence. An unexpected error shows a message and the app carries on.
 window.addEventListener('error', e => {
@@ -52,9 +57,10 @@ void restoreAddedFonts();
 // In the Windows app, Open and Save use Windows' own file windows, so each file's path is known.
 installNativePickers();
 const app = new App(document.getElementById('app')!);
+const agentConnector = installAgentConnector(app);
 
 // The Windows app hands over files opened with "Open with" or passed on the command line.
-let openQueue: Promise<unknown> = Promise.resolve();
+let openQueue: Promise<unknown> = Promise.race([app.ready, new Promise(resolve => setTimeout(resolve, 2000))]);
 window.chrome?.webview?.addEventListener('message', e => {
   onHostMessage(e.data as Parameters<typeof onHostMessage>[0]);
   onFontMessage(e.data as Parameters<typeof onFontMessage>[0]);
@@ -78,7 +84,7 @@ window.chrome?.webview?.postMessage({ type: 'ready' });
 
 // Used by the automated tests.
 if (location.hostname === 'localhost' || new URLSearchParams(location.search).has('test')) {
-  Object.assign(window, { __fileLocations: { onLocationMessage, installNativePickers, rememberLocation } });
-  Object.assign(window, { __appUpdates: { onUpdateMessage } });
-  Object.assign(window, { __pdfy: app, __api: { ...jobs, ...engine, ...recovery, ...images, ...decor, ...convert, ...compare, ...xfdf, ...search, ...decoders, ...detect, ...batch, ...ocr, ...office, ...sign, ...docmodel, ...docxEditor, ...study, ...library, makePaperPdf, GUIDE_VERSION, installedFonts, addFontFiles, applyUiTheme, unzipSync, strFromU8, Session } });
+  Object.assign(window, { __agentConnector: agentConnector, __fileLocations: { onLocationMessage, installNativePickers, rememberLocation } });
+  Object.assign(window, { __appUpdates: { onUpdateMessage }, __ownerBatch: { getSettings, saveSettings, readWorkspace, erasePath } });
+  Object.assign(window, { __pdfy: app, __api: { ...jobs, ...engine, ...recovery, ...images, ...decor, ...convert, ...compare, ...xfdf, ...search, ...decoders, ...detect, ...batch, ...ocr, ...office, ...sign, ...docmodel, ...docxEditor, ...study, ...library, makePaperPdf, rememberSaved, GUIDE_VERSION, installedFonts, addFontFiles, applyUiTheme, unzipSync, strFromU8, Session } });
 }
