@@ -51,7 +51,7 @@ try {
     if ($Publish) {
         $commit = (git rev-parse HEAD).Trim()
         if ($LASTEXITCODE) { throw 'Could not read the release commit' }
-        gh release create "v$version" $zip $setup --repo Abdallah-Tarek-prog/PDFy --target $commit --title "Meletiq PDF $version" --generate-notes --latest
+        gh release create "v$version" $zip $setup --repo Abdallah-Tarek-prog/Meletiq-PDF --target $commit --title "Meletiq PDF $version" --generate-notes --latest
         if ($LASTEXITCODE) { throw 'Release publication failed' }
     }
 } finally { Pop-Location }

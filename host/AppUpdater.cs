@@ -9,7 +9,7 @@ namespace PDFy;
 
 internal sealed class AppUpdater(Action<object> notify)
 {
-    internal const string Repository = "Abdallah-Tarek-prog/PDFy";
+    internal const string Repository = "Abdallah-Tarek-prog/Meletiq-PDF";
     internal const string AssetName = "Meletiq-PDF-win-x64.zip";
     private const long MaxDownload = 64 * 1024 * 1024;
     private static readonly HttpClient Client = CreateClient();

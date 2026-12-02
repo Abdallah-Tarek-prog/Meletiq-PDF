@@ -57,7 +57,7 @@ fingerprints, so a PDF from elsewhere cannot claim it.
 ## Run it
 
 **To install it**, download `Meletiq-PDF-Setup.exe` from the
-[latest release](https://github.com/Abdallah-Tarek-prog/PDFy/releases/latest) and run it. It installs for
+[latest release](https://github.com/Abdallah-Tarek-prog/Meletiq-PDF/releases/latest) and run it. It installs for
 your Windows user only, and adds the .NET 10 Desktop Runtime and WebView2 from Microsoft if they are
 missing (Windows may ask for permission for those two). Setup is not signed with a paid certificate, so Windows may
 show "Windows protected your PC": choose More info, then Run anyway. Remove it in Windows Settings → Apps.
