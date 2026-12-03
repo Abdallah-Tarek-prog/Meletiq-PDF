@@ -1,0 +1,101 @@
+/* Meletiq PDF branding and desktop-specific framing, layered over the retained website design. */
+:root {
+  --brand: #315f48; --brand-ink: #315f48; --focus: #286343;
+  --brand-soft: #e5eee7; --brand-tint: #d7e5db; --arc-a: #315f48; --arc-b: #9ac5ae;
+}
+:root[data-theme="dark"] {
+  --bg: #191b1d; --bg-soft: #202325; --surface: #25292b; --surface-2: #303638;
+  --ink: #ebeeeb; --ink-2: #d5ddd7; --muted: #b4bdb7; --line: #424a46;
+  --line-strong: #5a6860; --control-border: #8b9a91;
+  --brand: #9ac5ae; --brand-ink: #b6dfc7; --focus: #b6dfc7;
+  --brand-soft: #253a2e; --brand-tint: #344742; --arc-a: #9ac5ae; --arc-b: #d2b487;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #191b1d; --bg-soft: #202325; --surface: #25292b; --surface-2: #303638;
+    --ink: #ebeeeb; --ink-2: #d5ddd7; --muted: #b4bdb7; --line: #424a46;
+    --line-strong: #5a6860; --control-border: #8b9a91;
+    --brand: #9ac5ae; --brand-ink: #b6dfc7; --focus: #b6dfc7;
+    --brand-soft: #253a2e; --brand-tint: #344742; --arc-a: #9ac5ae; --arc-b: #d2b487;
+  }
+}
+.hero { padding-block: clamp(44px, 7vw, 104px); border-bottom: 1px solid var(--line); }
+.hero h1 { margin-top: 0; text-wrap: balance; }
+.hero-grid { grid-template-columns: minmax(0, .85fr) minmax(0, 1.15fr); gap: clamp(28px, 4vw, 64px); }
+.showcase { aspect-ratio: auto; }
+.showcase .screenshot { box-shadow: var(--shadow-lg); }
+.showcase figcaption { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; margin-top: 14px; color: var(--muted); font-size: .875rem; }
+.showcase figcaption span:last-child { color: var(--brand-ink); }
+.screenshot { display: block; border-radius: var(--radius); cursor: zoom-in; }
+.screenshot img { display: block; width: 100%; height: auto; border-radius: inherit; }
+.feature-proof { margin-top: 28px; border-radius: var(--radius-lg); overflow: hidden; box-shadow: var(--shadow); }
+.feature-proof img { width: 100%; display: block; }
+.tile .pc-crop { margin-top: auto; }
+.tile-pc .pc-crop img { width: 100%; }
+.tile-mini-note { display: flex; flex-direction: column; gap: 8px; margin-top: 18px; padding: 18px; border-radius: 9px; background: var(--bg-soft); font-size: 15px; }
+.tile-mini-note b { color: var(--ink); }
+.tile-mini-note code { color: var(--brand-ink); font-size: 14px; }
+.tile-mini-note mark { background: var(--brand-tint); color: var(--ink); padding: 1px 4px; border-radius: 3px; }
+.add-window { border: 0; box-shadow: none; overflow: visible; }
+.add-window .screenshot { box-shadow: var(--shadow); }
+.add-window figcaption { margin-top: 12px; color: var(--muted); font-size: .875rem; }
+#yours { background: var(--bg-soft); }
+#how, #docs { background: var(--brand-soft); }
+#screens { background: var(--bg-soft); color: var(--ink-2); }
+#screens .section-head h2, #screens .gallery-hint, #screens .tabs, #screens figcaption { color: var(--ink); }
+#screens::before { display: none; }
+.rail-pc { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; overflow: visible; padding-bottom: 0; }
+.rail-pc .screenshot img { aspect-ratio: 1374 / 760; object-fit: contain; background: var(--surface); }
+.downloads { grid-template-columns: 1fr; max-width: 760px; margin-inline: auto; }
+.platform .store-state { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 12px 16px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg-soft); color: var(--ink); font-weight: 600; }
+.store-state .icon { color: var(--brand-ink); }
+.store-detail { color: var(--muted); font-size: 15px; }
+.shortcuts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 20px; }
+.shortcuts span { padding: 8px 11px; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; color: var(--ink); font-size: 14px; }
+kbd { font: 600 12px var(--font-text); background: var(--surface-2); color: var(--ink); border: 1px solid var(--line-strong); border-radius: 4px; padding: 2px 5px; }
+.privacy-section { max-width: 760px; margin-inline: auto; }
+.privacy-section h2 { margin-top: 36px; font-size: 25px; }
+.privacy-section h3 { margin-top: 24px; font-size: 19px; }
+.privacy-section p, .privacy-section ul { margin-top: 14px; }
+.privacy-section ul { list-style: disc; padding-left: 24px; }
+.privacy-section a { color: var(--brand-ink); text-decoration: underline; text-underline-offset: 3px; }
+.privacy-intro { max-width: 760px; margin-inline: auto; margin-bottom: 32px; }
+.privacy-intro h1 { font-size: clamp(38px, 6vw, 60px); }
+.privacy-intro p { margin-top: 18px; color: var(--muted); }
+.footer-base { gap: 16px; }
+.cta-band { --focus: #15251d; background: #b6dfc7; color: #15251d; }
+.cta-band h2, .cta-band p, .cta-band .btn-secondary { color: #15251d; }
+.cta-band .btn-primary .icon { color: #b6dfc7; }
+.cta-band .btn-secondary { border-color: #42634e; }
+.cta-band .btn-secondary:hover { border-color: #15251d; }
+.add-copy > p { margin-top: 18px; }
+.add-copy .add-list { margin-block: 24px; }
+.whiteboard-proof { margin: 0; }
+.whiteboard-sheet { min-height: 360px; padding: clamp(22px, 4vw, 36px); background: #fffefb; color: #263b31; border-radius: 14px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 22px; }
+.board-title { font: 600 clamp(22px, 3vw, 30px)/1.2 var(--font-display); }
+.board-flow { display: flex; align-items: center; gap: 14px; font-size: 14px; font-weight: 600; }
+.board-flow span { flex: 1; }
+.board-flow svg { width: 60px; flex-shrink: 0; fill: none; stroke: #315f48; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.board-ink { color: #315f48; font-size: 20px; font-weight: 600; }
+.board-rule { height: 2px; width: 70%; background: #9ac5ae; }
+.board-note { font-size: 15px; color: #52685b; }
+.board-next { margin-top: auto; padding: 10px 12px; background: #e8f0e9; border-radius: 6px; font-size: 14px; }
+.whiteboard-proof figcaption { margin-top: 12px; font-size: 13px; color: var(--muted); }
+@media (max-width: 840px) {
+  .hero-grid { grid-template-columns: 1fr; }
+  .showcase { width: 100%; }
+}
+@media (max-width: 680px) {
+  .rail-pc { grid-template-columns: minmax(0, 1fr); }
+  .brand { font-size: 22px; }
+  .header-actions .btn-small[href$="#download"] { display: none; }
+}
+
+/* Install steps under the download button. */
+.install-steps { margin: 4px 0 0; padding-left: 22px; display: grid; gap: 8px; color: var(--muted); font-size: 15px; line-height: 1.5; }
+.install-steps li { padding-left: 4px; }
+.install-steps code, .faq code { display: inline; font-size: .92em; padding: 1px 6px; border-radius: 6px; background: var(--bg-soft); color: var(--ink); }
+.platform .store-note a { color: var(--brand-ink); }
+.platform .install-steps li { display: list-item; }
+.platform .install-steps li > * { display: inline; }
+.platform .install-steps { list-style: decimal; } .platform .install-steps a { color: var(--brand-ink); text-decoration: underline; }
