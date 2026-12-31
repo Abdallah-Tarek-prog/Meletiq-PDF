@@ -11,6 +11,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version;
 if (!process.env.PDFY_OLD_EXE) throw new Error('Set PDFY_OLD_EXE to an older native build that includes the updater.');
 const profile = mkdtempSync(join(tmpdir(), 'meletiq-update-profile-'));
+// PDFY_WINDOW='1960,20,1300,900' opens the test window there, for example on a second monitor.
+if (process.env.PDFY_WINDOW) { const [X, Y, W, H] = process.env.PDFY_WINDOW.split(',').map(Number); writeFileSync(join(profile, 'window.json'), JSON.stringify({ X, Y, W, H, Max: false })); }
 mkdirSync(join(root, 'tests/output'), { recursive: true });
 const install = mkdtempSync(join(root, 'tests/output/update-e2e-'));
 const release = join(root, `tests/output/release-${version}/payload`);
