@@ -4,6 +4,9 @@ A PDF editor for Windows. Everything Xodo does is the goal, plus pasting images 
 their theme between light and dark, and study tools: a dictionary with Arabic, equations, and
 Markdown notes. See [FEATURES.md](FEATURES.md) for what works today.
 
+**[Download the Windows installer](https://github.com/Abdallah-Tarek-prog/Meletiq-PDF/releases/latest/download/Meletiq-PDF-Setup.exe)** (Windows 10 and 11, 64-bit).
+See [what is new](https://github.com/Abdallah-Tarek-prog/Meletiq-PDF/releases/latest) or [how installing works](#run-it).
+
 ## How it is laid out
 
 Like the Xodo app: a title bar with the window buttons (there is no Windows title bar), one toolbar row
@@ -140,7 +143,7 @@ your Windows user only, and adds the .NET 10 Desktop Runtime and WebView2 from M
 missing (Windows may ask for permission for those two). Setup is not signed with a paid certificate, so Windows may
 show "Windows protected your PC": choose More info, then Run anyway. Remove it in Windows Settings → Apps.
 
-**From source**, double-click `app/Meletiq PDF.exe`. It needs the .NET 10 Desktop Runtime and WebView2.
+**From source**, follow [Build](#build) first, then double-click `app/Meletiq PDF.exe`. It needs the .NET 10 Desktop Runtime and WebView2.
 
 Updates work from version 0.3.0 on. If your installed version still uses `PDFy.exe`, the update adds `Meletiq PDF.exe` beside it.
 
@@ -187,7 +190,7 @@ powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 | Pen and tablet | Pen buttons, pen-only drawing, pointer shapes, per-colour sizes | `src/view/tools.ts` |
 | Notes and equations in saved files | Printed by the engine into a small PDF, placed as real vector text | `src/study/box.ts`, `host/Program.cs` |
 | Offline dictionary | Wiktionary data, split into small files that load on demand | `vendor-dict/`, built by `scripts/build-dictionary.mjs` |
-| Publishers' pages | The Windows app reads the Cambridge, Oxford or Longman page for a looked-up word. PDFy takes out the words, pronunciations and recording addresses and lays them out again | `host/Program.cs`, `src/study/publishers.ts` |
+| Publishers' pages | The Windows app reads the Cambridge, Oxford or Longman page for a looked-up word. Meletiq PDF takes out the words, pronunciations and recording addresses and lays them out again | `host/Program.cs`, `src/study/publishers.ts` |
 | Equation engine | MathJax, loaded the first time an equation is needed | `vendor-math/` |
 
 ## Build
@@ -320,7 +323,7 @@ Meletiq PDF checks public releases at startup and every six hours, downloads new
 packages, and verifies GitHub's SHA-256 checksum plus every packaged file. Updates install after
 the normal save/close flow; Settings → General and help also offers **Check for updates** and
 **Restart to update**. Canceling an unsaved-document prompt cancels the restart. The previous
-release stays in `app/.previous-release`; documents and the local data folder are preserved.
+release stays in a `.previous-release` folder beside the program; documents and the local data folder are preserved.
 
 Build the release files (the update archive and `Meletiq-PDF-Setup.exe`) with `pwsh -File scripts/package-release.ps1`. After running the relevant
 tests and committing/pushing the source, add `-Publish` to publish that exact version to GitHub.
