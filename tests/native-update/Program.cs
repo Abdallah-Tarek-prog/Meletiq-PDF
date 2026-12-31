@@ -9,10 +9,10 @@ var passed = 0;
 void Check(bool value, string message) { if (!value) throw new Exception(message); }
 void Reject(Action run) { try { run(); } catch (InvalidDataException) { return; } throw new Exception("An invalid update was accepted"); }
 void Test(string name, Action run) { run(); passed++; Console.WriteLine("ok " + name); }
-string Payload(string name)
+string Payload(string name, string exe = UpdatePackage.ExecutableName)
 {
     var path = Path.Combine(root, name); Directory.CreateDirectory(Path.Combine(path, "web"));
-    foreach (var file in new[] { UpdatePackage.ExecutableName, "Meletiq.ico", "WebView2Loader.dll", "web/index.html", "web/app.js" })
+    foreach (var file in new[] { exe, "Meletiq.ico", "WebView2Loader.dll", "web/index.html", "web/app.js" })
         File.WriteAllText(Path.Combine(path, file), "new " + file);
     var files = Directory.GetFiles(path, "*", SearchOption.AllDirectories).ToDictionary(
         file => Path.GetRelativePath(path, file).Replace('\\', '/'), file => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))));
@@ -59,6 +59,16 @@ try
         Check(!File.Exists(Path.Combine(target, UpdatePackage.LegacyExecutableName)), "Legacy exe still active");
         Check(File.ReadAllText(Path.Combine(target, ".previous-release/PDFy.exe")) == "old exe", "Backup missing");
         Check(File.ReadAllText(Path.Combine(target, "notes.pdf")) == "owner document", "Document changed");
+    });
+    Test("an update under the old program name keeps the current name", () => {
+        var target = Path.Combine(root, "renamed"); Directory.CreateDirectory(target);
+        File.WriteAllText(Path.Combine(target, UpdatePackage.ExecutableName), "old exe");
+        UpdatePackage.Install(Payload("legacy", UpdatePackage.LegacyExecutableName), target);
+        foreach (var name in new[] { UpdatePackage.ExecutableName, UpdatePackage.LegacyExecutableName })
+            Check(File.ReadAllText(Path.Combine(target, name)) == "new " + UpdatePackage.LegacyExecutableName, name + " was not updated");
+        // An older version installs only the old name; the first start adds the current one.
+        File.Delete(Path.Combine(target, UpdatePackage.ExecutableName)); UpdatePackage.KeepName(target);
+        Check(File.Exists(Path.Combine(target, UpdatePackage.ExecutableName)), "Current name missing");
     });
     Test("a locked installed file rolls back files already replaced", () => {
         var target = Path.Combine(root, "locked"); Directory.CreateDirectory(target);

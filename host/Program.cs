@@ -19,6 +19,9 @@ internal static class Program
         args = args.Where(a => a != "--veloapp-firstrun").ToArray();
         if (args.FirstOrDefault() == "--mcp") { AgentMcp.Run(DataDir); return; }
         if (AppUpdater.TryApply(args)) return;
+        // An older version installed this update and started it under the old name.
+        try { UpdatePackage.KeepName(AppContext.BaseDirectory); }
+        catch (Exception e) { Log("Program name: " + e.Message); }
         ShellIdentity.SetProcess();
         if (args.FirstOrDefault() == "--repair-taskbar") { ShellIdentity.RepairShortcuts(); return; }
         // The last line of defence. A message box is better than a window that just vanishes.

@@ -27,17 +27,36 @@ try {
         Copy-Item -LiteralPath (Join-Path $native $name) -Destination $payload -Recurse
     }
     Copy-Item -LiteralPath (Join-Path $repoRoot 'dist') -Destination (Join-Path $payload 'web') -Recurse
-    $files = [ordered]@{}
-    foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse | Sort-Object FullName) {
-        $relative = $file.FullName.Substring($payload.Length + 1).Replace('\','/')
-        $files[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $manifest = Join-Path $payload 'release.json'
+    function Write-Manifest {
+        Remove-Item -LiteralPath $manifest -ErrorAction SilentlyContinue
+        $files = [ordered]@{}
+        foreach ($file in Get-ChildItem -LiteralPath $payload -File -Recurse | Sort-Object FullName) {
+            $relative = $file.FullName.Substring($payload.Length + 1).Replace('\','/')
+            $files[$relative] = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        @{ version = $version; files = $files } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $manifest -Encoding utf8
+        $files
     }
-    @{ version = $version; files = $files } | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $payload 'release.json') -Encoding utf8
+    # The update zip carries the program as PDFy.exe: installed versions 0.3.0 to 0.5.0 refuse any
+    # other name. The app restores its current name itself (UpdatePackage.KeepName).
+    Rename-Item -LiteralPath (Join-Path $payload $appExe) -NewName 'PDFy.exe'
+    $files = Write-Manifest
     $zip = Join-Path $out 'Meletiq-PDF-win-x64.zip'
     Compress-Archive -Path (Join-Path $payload '*') -DestinationPath $zip -Force
     $size = (Get-Item -LiteralPath $zip).Length
+    # The limits built into those versions. Crossing one would cut their users off from every update.
+    $expanded = (Get-ChildItem -LiteralPath $payload -File -Recurse | Measure-Object Length -Sum).Sum
+    $strange = @(Get-ChildItem -LiteralPath $payload | Where-Object { $_.Name -notin @('PDFy.exe','Meletiq.ico','WebView2Loader.dll','runtimes','web','release.json') })
+    if ($strange) { throw "Installed versions would refuse this update: $($strange.Name -join ', ')" }
+    if ($size -gt 64MB -or $expanded -gt 128MB -or $files.Count -ge 2000) {
+        throw "Installed versions would refuse this update: $([math]::Round($size/1MB,1)) of 64 MB, $([math]::Round($expanded/1MB,1)) of 128 MB unpacked, $($files.Count) of 2000 files"
+    }
+    Write-Host "Unpacked update: $([math]::Round($expanded/1MB,1)) of 128 MB"
     Write-Host "Release v${version}: $([math]::Round($size/1MB,1)) MB, $($files.Count) verified app files"
-    # Package the same payload separately; the app's own updater continues to use the zip.
+    # Setup installs the same files, with the program under its current name.
+    Rename-Item -LiteralPath (Join-Path $payload 'PDFy.exe') -NewName $appExe
+    Write-Manifest | Out-Null
     vpk pack --packId MeletiqPDF --packVersion $version --packDir $payload `
         --packTitle 'Meletiq PDF' --packAuthors 'Abdallah Tarek' --mainExe $appExe `
         --icon (Join-Path $repoRoot 'host/pdfy.ico') --runtime win-x64 `

@@ -142,7 +142,7 @@ show "Windows protected your PC": choose More info, then Run anyway. Remove it i
 
 **From source**, double-click `app/Meletiq PDF.exe`. It needs the .NET 10 Desktop Runtime and WebView2.
 
-If your installed version still uses `PDFy.exe`, run the renamed build’s installer once to switch to `Meletiq PDF.exe`.
+Updates work from version 0.3.0 on. If your installed version still uses `PDFy.exe`, the update adds `Meletiq PDF.exe` beside it.
 
 To add Meletiq PDF to the Start menu and to "Open with" for PDF files, for your Windows user only:
 

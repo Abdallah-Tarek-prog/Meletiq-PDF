@@ -104,7 +104,8 @@ try {
   const init = await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Installer test', version: '1' } });
   check(init.serverInfo.name === 'meletiq-pdf' && init.protocolVersion === '2025-11-25', 'installed MCP initializes over JSON-RPC');
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  check((await request('tools/list')).tools.length === 8, 'installed MCP advertises eight tools');
+  const tools = (await request('tools/list')).tools.map(tool => tool.name);
+  check(new Set(tools).size === tools.length && ['list_documents', 'read_page', 'add_note', 'draw_elements', 'save_document'].every(name => tools.includes(name)), 'installed MCP advertises its tools');
   await wait(100);
   if (protocolError) throw protocolError;
   check(!stderr, 'MCP startup emits no diagnostics');

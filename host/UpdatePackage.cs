@@ -8,6 +8,9 @@ internal static class UpdatePackage
 {
     internal const string ExecutableName = "Meletiq PDF.exe";
     internal const string LegacyExecutableName = "PDFy.exe";
+    // Every version from 0.3.0 to 0.5.0 refuses an update holding any top-level name outside
+    // PDFy.exe, Meletiq.ico, WebView2Loader.dll, runtimes, web and release.json. The update zip therefore
+    // carries the program as PDFy.exe, and KeepName gives it its current name after installing.
     internal static readonly string[] Roots = [ExecutableName, LegacyExecutableName, "Meletiq.ico", "WebView2Loader.dll", "runtimes", "web", "release.json"];
     private const long MaxExpandedBytes = 128 * 1024 * 1024;
     internal sealed record Manifest(string Version, Dictionary<string, string> Files);
@@ -105,6 +108,7 @@ internal static class UpdatePackage
                 File.Copy(SafePath(payload, relative), target);
             }
             Validate(replacement, ParseVersion(manifest.Version));
+            KeepName(replacement);
             if (Directory.Exists(backup))
             {
                 if ((File.GetAttributes(backup) & FileAttributes.ReparsePoint) != 0) throw new InvalidDataException("Linked backup folder.");
@@ -137,6 +141,18 @@ internal static class UpdatePackage
         }
         finally { if (Directory.Exists(replacement)) Directory.Delete(replacement, true); }
         return manifest;
+    }
+
+    /// <summary>Puts the program back under its current name after an update that carried the old one.</summary>
+    internal static void KeepName(string installation)
+    {
+        var legacy = Path.Combine(installation, LegacyExecutableName);
+        var current = Path.Combine(installation, ExecutableName);
+        if (File.Exists(current) || !File.Exists(legacy) || !File.Exists(Path.Combine(installation, "release.json"))) return;
+        // Copied under another name first, so a stopped copy never leaves half a program behind.
+        var part = current + ".part";
+        File.Copy(legacy, part, true);
+        File.Move(part, current);
     }
 
     private static void Move(string source, string target)

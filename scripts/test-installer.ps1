@@ -121,6 +121,7 @@ using PDFy;
 using System.Security.Cryptography;
 var payload = args[0];
 var current = args[1];
+var zip = args[2];
 var metadata = Path.Combine(current, "sq.version");
 var before = File.ReadAllBytes(metadata);
 var manifest = UpdatePackage.Validate(payload);
@@ -134,11 +135,19 @@ void VerifyInstalled() {
         throw new Exception("release.json changed");
 }
 VerifyInstalled();
-Console.WriteLine("ok Setup installs exactly the zip payload and release.json");
-for (var i = 0; i < 2; i++) UpdatePackage.Install(payload, current);
+Console.WriteLine("ok Setup installs exactly the release files and release.json");
+// The update people really download, unpacked the way the app does it.
+payload = Path.Combine(AppContext.BaseDirectory, "update");
+UpdatePackage.Extract(zip, payload, UpdatePackage.ParseVersion(manifest.Version));
+manifest = UpdatePackage.Validate(payload);
+UpdatePackage.Install(payload, current);
 if (!before.SequenceEqual(File.ReadAllBytes(metadata))) throw new Exception("sq.version changed");
 if (!Directory.Exists(Path.Combine(current, ".previous-release"))) throw new Exception("Backup missing");
 UpdatePackage.Validate(Path.Combine(current, ".previous-release"));
+UpdatePackage.Install(payload, current);
+if (!File.ReadAllBytes(Path.Combine(current, "Meletiq PDF.exe")).SequenceEqual(File.ReadAllBytes(Path.Combine(current, "PDFy.exe"))))
+    throw new Exception("The program lost its current name");
+Console.WriteLine("ok the update zip leaves the program under its current name");
 // A locked older backup can leave this sibling behind; uninstall must remove it as well.
 var older = Path.Combine(current, ".previous-release-ci");
 Directory.CreateDirectory(older);
@@ -147,8 +156,34 @@ VerifyInstalled();
 Console.WriteLine("ok own updater preserves sq.version and exact release files inside current");
 Console.WriteLine("ok previous release remains valid after repeated own updates");
 '@ | Set-Content -LiteralPath (Join-Path $updateTest 'Program.cs') -Encoding utf8
-    & dotnet run --project (Join-Path $updateTest 'Updater.csproj') -c Release -- (Join-Path $release 'payload') $current
+    $zip = Join-Path $release 'Meletiq-PDF-win-x64.zip'
+    & dotnet run --project (Join-Path $updateTest 'Updater.csproj') -c Release -- (Join-Path $release 'payload') $current $zip
     if ($LASTEXITCODE) { throw 'Updater compatibility test failed' }
+
+    # People on 0.5.0 update with 0.5.0's own code, so this zip has to pass that code too.
+    $oldTest = Join-Path $work 'updater-0.5.0'
+    $oldInstall = Join-Path $work 'installed-0.5.0'
+    New-Item -ItemType Directory -Path $oldTest, $oldInstall | Out-Null
+    & git -C $repoRoot fetch --quiet --depth 1 origin 'refs/tags/v0.5.0:refs/tags/v0.5.0'
+    $oldSource = & git -C $repoRoot show 'v0.5.0:host/UpdatePackage.cs'
+    if ($LASTEXITCODE) { throw 'The 0.5.0 updater could not be read' }
+    $oldSource | Set-Content -LiteralPath (Join-Path $oldTest 'UpdatePackage.cs') -Encoding utf8
+    (Get-Content -LiteralPath (Join-Path $updateTest 'Updater.csproj') -Raw) -replace '<ItemGroup>.*?</ItemGroup>', '' |
+        Set-Content -LiteralPath (Join-Path $oldTest 'Updater.csproj') -Encoding utf8
+    @'
+using PDFy;
+var stage = Path.Combine(AppContext.BaseDirectory, "update");
+UpdatePackage.Extract(args[0], stage, UpdatePackage.ParseVersion(args[2]));
+File.WriteAllText(Path.Combine(args[1], "PDFy.exe"), "version 0.5.0");
+UpdatePackage.Install(stage, args[1]);
+Console.WriteLine("ok version 0.5.0 accepts and installs this update");
+'@ | Set-Content -LiteralPath (Join-Path $oldTest 'Program.cs') -Encoding utf8
+    & dotnet run --project (Join-Path $oldTest 'Updater.csproj') -c Release -- $zip $oldInstall $version
+    if ($LASTEXITCODE) { throw 'Version 0.5.0 would refuse this update' }
+    Start-Sleep -Seconds 3
+    & node (Join-Path $PSScriptRoot 'test-installer-page.mjs') (Join-Path $oldInstall 'PDFy.exe') (Join-Path $repoRoot 'tests/fixtures/normal.pdf')
+    if ($LASTEXITCODE) { throw 'The app updated from 0.5.0 does not work' }
+    Check ((Get-FileHash -LiteralPath (Join-Path $oldInstall 'Meletiq PDF.exe')).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $oldInstall 'PDFy.exe')).Hash) 'the app updated from 0.5.0 takes its current name'
 
     # A second copy may own the shared names by the time this copy is uninstalled.
     $developerExe = Join-Path $work 'developer\Meletiq PDF.exe'
