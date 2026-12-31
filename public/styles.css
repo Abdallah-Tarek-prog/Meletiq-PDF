@@ -252,7 +252,7 @@ mark { background: #ffe066; color: #000; border-radius: 2px; padding: 0 1px; }
 .viewer[data-mode=edit] .textLayer span:hover { outline-color: var(--accent); background: rgb(200 54 47 / .08); }
 .viewer[data-mode=edit] .textLayer { user-select: none; }
 .sizer { position: relative; min-width: 100%; }
-.page { position: absolute; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .25), 0 4px 14px rgb(0 0 0 / .12); overflow: hidden; isolation: isolate; }
+.page { position: absolute; transform-origin: 0 0; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .25), 0 4px 14px rgb(0 0 0 / .12); overflow: hidden; isolation: isolate; }
 .page canvas:is(.base, .look) { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
 .page canvas.detail { position: absolute; display: block; pointer-events: none; }
 .page.failed::after { content: "This page could not be drawn."; position: absolute; inset: 0; display: grid; place-items: center; color: #8a2b26; background: #fdf1f0; }
@@ -941,13 +941,13 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 .reading-status { display: flex; justify-content: space-between; align-items: center; min-height: 38px; padding: 2px 12px; background: var(--surface); border-top: 1px solid var(--border); }
 .reading-status .page-pill, .reading-status .zoom-pill { position: static; padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
 .temporary-ink { position: absolute; pointer-events: none; z-index: 4; }
-.zooming .sizer { will-change: transform; pointer-events: none; }
+/* While zooming, the script stretches the pages. A class that changed the look of what is on them would cost 40 ms on a page full of text. */
+.zooming > .sizer > .image-bar { visibility: hidden; }
 .stroke-preview { width: 51px; height: 21px; flex: none; }
 
 /* Page content must never scroll its own clipped annotation editors. */
 .page { overflow: clip; }
 .viewer { overflow-anchor: none; }
-.viewer.zooming .sizer { will-change: transform; }
 .page .overlay, .page .widgets, .page .own-fields, .page .matches { user-select: none; }
 .page input, .page textarea, .page [contenteditable=true] { user-select: text; }
 .read-layer br::selection { background: transparent; }

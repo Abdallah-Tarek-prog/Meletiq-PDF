@@ -18,6 +18,8 @@ export function openDialog<T>(title: string, body: Node, buttons: DialogButton<T
       if (overlay !== [...document.querySelectorAll('.overlay-bg')].pop()) return;
       // Keys typed in a pop-up opened from the window, such as the colour picker, belong to that pop-up.
       if (e.target instanceof Element && e.target !== document.body && !overlay.contains(e.target)) return;
+      // A box that Escape empties first, while there is something in it.
+      if (e.key === 'Escape' && e.target instanceof HTMLInputElement && e.target.dataset.escape === 'empties' && e.target.value) return;
       if (e.key === 'Escape') { e.stopPropagation(); close(dismissValue); }
       // In a search box Enter takes the best match, which is up to the search.
       if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLInputElement && e.target.type === 'search')) {

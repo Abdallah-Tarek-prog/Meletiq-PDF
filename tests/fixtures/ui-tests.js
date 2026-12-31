@@ -853,7 +853,7 @@ await test('Settings and reopening at the last page', async () => {
   await closeAll();
   void app.settingsDialog('general');
   await wait(80);
-  const name = document.querySelector('.settings .st-input');
+  const name = document.querySelector('.st-main .st-input');
   name.value = 'Someone New';
   name.dispatchEvent(new Event('change'));
   document.querySelector('.overlay-bg .primary').click();

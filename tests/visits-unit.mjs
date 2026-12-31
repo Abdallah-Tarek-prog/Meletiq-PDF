@@ -41,6 +41,7 @@ const made = await build({
           this.totalHeight = this.layout === 'single' ? this.rows[this.current].h + 2 * GAP : y;
         }
         schedule() { this.update(); }
+        finishZoom() {}
         scroll(y) { this.setLogicalTop(y); this.update(); }
         show(session) { this.landed = null; this.session = session; this.current = 0; if (session) { this.relayout(); this.scroll(0); } else this.watch(); }
         zoom(scale) { const at = this.current; this.scale = scale; this.relayout(); this.setLogicalTop(this.rows[at].y - GAP); this.update(); }

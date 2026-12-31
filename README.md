@@ -16,7 +16,8 @@ The keyboard shortcuts are Xodo's, and F1 lists and changes them.
 
 Beside the document tabs: the house button opens Home (recent files, documents closed in the last 7 days,
 and collections), and the + opens a file or creates a document. Settings (under More) has Appearance,
-Toolbars and favourites, Pen and tablet, Pages, scrolling and saving, Study tools, Quick setups, and General and help. A feature
+Scrolling and zoom, Window and toolbars, Pen and tablet, Opening and saving, Study tools, Typing and auto-correct,
+Quick setups, and General and help, with a search box over all of them. A feature
 guide opens on the first start and once after each update.
 
 Each document tab keeps its page, scroll position, zoom and layout when you switch away and return.
@@ -37,8 +38,9 @@ bar and resizes from any edge. The split button merges both tab bars again witho
 documents or losing edits.
 
 The source build now reopens the last session by default, including tab order, selected panes,
-zoom and reading positions. Settings → Pages, scrolling and saving controls this, **Page and zoom controls** (Hidden by default; Floating
-or Bottom bar on request; Ctrl+G shows or hides them), and **Smoother zoom (uses more memory)** (on by default). Right-click a tab or empty tab strip
+zoom and reading positions (Settings → Opening and saving). Settings → Window and toolbars has **Page number and zoom controls**
+(Hidden by default; In the corners or Bottom bar on request; Ctrl+G shows or hides them), and Settings → Scrolling and zoom has
+**Smooth zoom** (on by default). Right-click a tab or empty tab strip
 for Close all; tabs also offer Close the others and Close tabs to the right, with normal save prompts.
 
 Edit → More has **Temporary ink** (Ctrl+I) and **Clear temporary ink**. Temporary strokes are screen-only and
@@ -58,7 +60,7 @@ and flattened objects are part of the page.
 the place of the file name in the title bar while it is in use; a dot beside the logo still shows unsaved changes.
 With nothing to change (no drawing tool, nothing selected, or only something locked) it is gone in every place, and
 the file name or the page has its room back.
-What does not fit goes under its **More** button. Settings → Toolbars and favourites puts it in a strip below the
+What does not fit goes under its **More** button. Settings → Window and toolbars puts it in a strip below the
 tabs or at the bottom instead, or floating over the page. **Live preview**, in the same place and on by default, shows a
 change on the selected object while you drag a slider or type a number. Letting go or pressing Enter keeps it, as one
 Undo step, and Escape puts it back.
@@ -131,7 +133,7 @@ pinned video or voice note, go to a page, open a link, show a message, or run a 
 in any PDF, wherever it came from. They run apart from the window, so one that never ends is stopped and cannot
 freeze it, and they cannot read files. They can open web pages by themselves, with an address that may carry what
 you typed into a form; **Ask before a PDF opens a web page** in the same settings shows you the address first.
-Settings → Pages, scrolling and saving → **Scripts and actions in PDFs** limits them to PDFs this app saved on
+Settings → Opening and saving → **Scripts in PDFs** limits them to PDFs this app saved on
 this PC, or turns them off. "Saved on this PC" is a private list of file fingerprints, so a PDF from elsewhere
 cannot claim it.
 
@@ -164,6 +166,9 @@ powershell -ExecutionPolicy Bypass -File scripts/install.ps1
 | Error log | Every kind of failure, with memory at the time, in `logs\meletiq.log` beside the installed program (`%LOCALAPPDATA%\MeletiqPDF\logs`) | `host/CrashLog.cs` |
 | Page drawing | pdf.js, reads files in pieces on demand | `src/core/engine.ts`, `src/view/viewer.ts` |
 | Saving | pdf-lib, in a background worker that stops when idle | `src/workers/edit.worker.ts` |
+| Drawing pages | pdf.js in a worker of its own, with clips smoothed as on a page | `src/workers/draw.worker.ts`, `src/workers/smoothclips.ts` |
+| Night and sepia | painted once for each page, in a worker | `src/view/looks.ts`, `src/workers/look.worker.ts` |
+| Films in Settings | filmed from the real app in a hidden Edge | `scripts/settings-clips` → `public/settings` |
 | Theme conversion | Our own engine, in a background worker | `src/theme/engine.ts` |
 | Crash recovery | Writes edits to a local database a few seconds after each change | `src/features/recovery.ts` |
 | OCR | Tesseract, loaded only while it runs | `src/features/ocr.ts` |
@@ -359,6 +364,9 @@ npm test
 | `dotnet run --project tests/native-shell/ShellTests.csproj` | Five shortcut properties on a disposable link; does not touch the live Start menu |
 | `node tests/browser-run.mjs --fixture open-order-tests.js` | A–Z tabs from pickers, drops, separate opens, collections, history and recovery; selected theme is preserved |
 | `node tests/browser-run.mjs --fixture split-view-tests.js` | Independent panes, toolbar focus, editing/saving, tab moves, collections, empty-pane opening and narrow-window layout |
+| `node tests/browser-run.mjs --fixture slow-pages-tests.js` | Pages drawn ahead, slow pages kept once drawn, and no heavy drawing while scrolling when the window has to draw them itself |
+| `node tests/browser-run.mjs --fixture zoom-tests.js` | Nothing moves when a zoom ends, the wheel is followed smoothly, words stay under their text, and pages drawn beside the window look the same |
+| `node tests/browser-run.mjs --fixture settings-tests.js` | Every setting is in one place, says what we recommend and can be found by a word, and the films play |
 | `node tests/browser-run.mjs --fixture auto-scroll-tests.js` | Wheel-click scrolling, cancellation, drawing safety and independent split panes |
 | `node tests/browser-run.mjs --fixture markdown-editor-tests.js` | Formatted toolbar, .md import/source, safe rendering, PDF save/reopen and split-pane editing |
 | `node tests/browser-run.mjs --fixture markdown-colour-tests.js` | Real mouse palette choices, custom codes, typing colours and pane changes |

@@ -587,7 +587,7 @@ await test('Outline, internal links, layers', async () => {
   const red = () => {
     const v = app.viewer.views.get(s.pages[0].id);
     const k = v.canvas.width / parseFloat(v.el.style.width) * app.viewer.scale;
-    return [...v.canvas.getContext('2d').getImageData(200 * k, (792 - 500) * k, 1, 1).data];
+    return [...A.pixelsOf(v.canvas, 200 * k, (792 - 500) * k)];
   };
   ok(red()[1] < 50, `layer shows at first: ${red()}`);
   app.panels.show('layers');
@@ -606,12 +606,15 @@ await test('Reading modes and full screen buttons', async () => {
   eq(app.viewer.scroller.dataset.reading, 'night');
   // The look is painted once on a picture of its own, so scrolling stays fast. What is shown must be the page's opposite.
   const shown = () => [...document.querySelectorAll('.page canvas.base, .page canvas.look')].filter(c => c.checkVisibility())[0];
-  const corner = c => c.getContext('2d').getImageData(1, 1, 1, 1).data;
+  const corner = c => A.pixelsOf(c, 1, 1), painted = on => waitFor(() => !!shown()?.classList.contains('look') === on, 'the look');
   const plain = [...corner(document.querySelector('.page canvas.base'))];
+  await painted(true);
   ok(plain[0] > 240 && corner(shown())[0] < 15, 'pages invert');
   await ribbon('Home', 'Sepia');
+  await waitFor(() => corner(shown())[0] > 200, 'the sepia look');
   ok(corner(shown())[2] < corner(shown())[0] - 4, 'pages warm');
   await ribbon('Home', 'Normal');
+  await painted(false);
   eq([...corner(shown())].join(), plain.join(), 'the page\'s own colours come back');
   await ribbon('Home', 'Fit page');
   await ribbon('Home', 'Two pages');

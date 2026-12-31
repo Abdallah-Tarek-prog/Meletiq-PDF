@@ -6,6 +6,15 @@ import type { PageView } from './viewer';
 
 type Drawn = Pick<PageView, 'el' | 'canvas' | 'detail' | 'detailBox' | 'detailScale' | 'detailStale' | 'annotsG'>;
 
+/** The colours in part of a page's picture, as red, green, blue and alpha for each pixel. The canvas only shows the picture, so a copy of that part is read. */
+export function pixelsOf(canvas: HTMLCanvasElement, x: number, y: number, w = 1, h = 1): Uint8ClampedArray {
+  const copy = document.createElement('canvas');
+  copy.width = Math.max(1, Math.round(w)); copy.height = Math.max(1, Math.round(h));
+  const ctx = copy.getContext('2d', { willReadFrequently: true })!;
+  ctx.drawImage(canvas, -Math.round(x), -Math.round(y));
+  return ctx.getImageData(0, 0, copy.width, copy.height).data;
+}
+
 /** The picture that shows a point of a page, and the pixel in it. The point is given as shares of the page's width and height. */
 export function pixelAt(v: Drawn, fx: number, fy: number, scale: number): { canvas: HTMLCanvasElement; x: number; y: number } | null {
   if (!(fx >= 0 && fx < 1 && fy >= 0 && fy < 1)) return null;
@@ -23,7 +32,7 @@ export function pageColourAt(v: Drawn, clientX: number, clientY: number, scale: 
   const r = v.el.getBoundingClientRect();
   try {
     const at = pixelAt(v, (clientX - r.left) / r.width, (clientY - r.top) / r.height, scale);
-    const [red, green, blue, alpha] = at?.canvas.getContext('2d')?.getImageData(at.x, at.y, 1, 1).data ?? [0, 0, 0, 0];
+    const [red, green, blue, alpha] = at ? pixelsOf(at.canvas, at.x, at.y) : [0, 0, 0, 0];
     if (alpha < 255) return null;
     return '#' + withShapes(v, clientX, clientY, [red, green, blue]).map(c => Math.round(c).toString(16).padStart(2, '0')).join('');
   } catch { return null; }

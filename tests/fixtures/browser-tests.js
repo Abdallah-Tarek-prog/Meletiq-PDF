@@ -59,8 +59,7 @@ await test('Opens a normal PDF and draws the page', async () => {
   ok(v.canvas && v.canvas.width > 100, 'canvas was drawn');
   await wait(300);
   ok(v.textHost.querySelectorAll('span').length > 3, 'text layer exists');
-  const ctx = v.canvas.getContext('2d');
-  const d = ctx.getImageData(0, 0, v.canvas.width, v.canvas.height).data;
+  const d = A.pixelsOf(v.canvas, 0, 0, v.canvas.width, v.canvas.height);
   let dark = 0;
   for (let i = 0; i < d.length; i += 400) if (d[i] < 100) dark++;
   ok(dark > 5, 'page has visible ink');

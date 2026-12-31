@@ -71,11 +71,11 @@ try{
     await until(()=>[...v.views.values()].some(p=>p.canvas&&!p.needsRender&&p.canvas.style.width),'Turning it on again changed nothing');
   });
   await test('Night and sepia are painted once, true colours stay readable, and Settings can turn that off',async()=>{
-    const v=app.viewer,p=[...v.views.values()].find(p=>p.canvas),at=c=>[...c.getContext('2d').getImageData(2,2,1,1).data].join(),was=at(p.canvas);
-    for(const mode of ['night','sepia']){app.setReading(mode);const look=p.looks.get(p.canvas);check(look?.isConnected&&at(look)!==was,`${mode} not painted`);check(at(p.canvas)===was,'The true colours changed');check(getComputedStyle(look).filter==='none',`${mode} still uses a filter`);}
-    app.setReading('night');B.saveSettings({fastColours:false});check(!p.looks.size&&getComputedStyle(p.canvas).filter.includes('invert'),'Off must use the filter');
-    B.saveSettings({fastColours:true});check(p.looks.size&&getComputedStyle(p.looks.get(p.canvas)).filter==='none','On again must paint');
-    app.setReading('normal');check(!p.looks.size&&!document.querySelector('.page canvas.look')&&getComputedStyle(p.canvas).display!=='none','The normal look did not come back');
+    const v=app.viewer,p=[...v.views.values()].find(p=>p.canvas),at=c=>[...__api.pixelsOf(c,2,2)].join(),was=at(p.canvas),look=()=>p.looks.get(p.canvas);let last=null;
+    for(const mode of ['night','sepia']){app.setReading(mode);await until(()=>look()&&look()!==last,`${mode} not painted`);last=look();check(last.isConnected&&at(last)!==was,`${mode} looks the same`);check(at(p.canvas)===was,'The true colours changed');check(getComputedStyle(last).filter==='none',`${mode} still uses a filter`);}
+    app.setReading('night');B.saveSettings({fastColours:false});await until(()=>!p.looks.size,'Off kept the painted look');check(getComputedStyle(p.canvas).filter.includes('invert'),'Off must use the filter');
+    B.saveSettings({fastColours:true});await until(()=>look(),'On again must paint');check(getComputedStyle(look()).filter==='none','On again uses a filter');
+    app.setReading('normal');await until(()=>!p.looks.size,'The painted look stayed');check(!document.querySelector('.page canvas.look')&&getComputedStyle(p.canvas).display!=='none','The normal look did not come back');
   });
 }finally{window.showSaveFilePicker=picker;B.saveSettings({pictureSave:false,sharpScroll:true,fastColours:true});app.setReading('normal');await closeAll();}
 export default{summary:{passed:results.filter(r=>r.ok).length,failed:results.filter(r=>!r.ok).length},results};

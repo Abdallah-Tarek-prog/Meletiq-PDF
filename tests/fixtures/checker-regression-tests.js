@@ -25,7 +25,7 @@ await test('Zoom: 10,000 pages at 64x, recenter, go-to, history and restored log
 });
 await test('Zoom: Ctrl+wheel and percentage render 256x and 1000x; smoothing off keeps neighbours',async()=>{
   await doc();const v=app.viewer,r=v.scroller.getBoundingClientRect();app.zoomInput.value='25600%';app.zoomInput.dispatchEvent(new Event('change'));await wait(600);ok(v.scale===256&&[...v.views.values()].some(p=>p.detail?.width),'256x sharp viewport missing');
-  v.scroller.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-100,clientX:r.left+200,clientY:r.top+150,bubbles:true,cancelable:true}));ok(v.zoomScale>256&&v.sizer.style.transform,'Wheel did not preview above old limit');v.finishZoom();
+  v.scroller.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-100,clientX:r.left+200,clientY:r.top+150,bubbles:true,cancelable:true}));ok(v.zoomScale>256&&v.scale===256&&v.scroller.classList.contains('zooming'),'Wheel did not preview above old limit');v.finishZoom();
   app.zoomInput.value='100000%';app.zoomInput.dispatchEvent(new Event('change'));await wait(600);ok(v.scale===1000&&[...v.views.values()].some(p=>p.detail?.width),'1000x sharp viewport missing');
   B.saveSettings({smootherZoom:false});v.setScale(1);v.goTo(3);await wait(400);ok(v.views.size>=2,'Disabling smoother zoom disabled neighbour caching');
 });

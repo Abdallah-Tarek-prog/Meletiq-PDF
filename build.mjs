@@ -15,6 +15,8 @@ const entries = [
   { entryPoints: ['src/main.ts'], outfile: `${out}/app.js` },
   { entryPoints: ['src/workers/edit.worker.ts'], outfile: `${out}/edit.worker.js` },
   { entryPoints: ['src/workers/theme.worker.ts'], outfile: `${out}/theme.worker.js` },
+  { entryPoints: ['src/workers/draw.worker.ts'], outfile: `${out}/draw.worker.js` },
+  { entryPoints: ['src/workers/look.worker.ts'], outfile: `${out}/look.worker.js` },
   { entryPoints: ['src/workers/speech.worker.ts'], outfile: `${out}/speech.worker.js` },
   { entryPoints: ['src/workers/scripts.worker.ts'], outfile: `${out}/scripts.worker.js` },
 ];

@@ -12,7 +12,7 @@
     <Product>Meletiq PDF</Product>
     <AssemblyTitle>Meletiq PDF</AssemblyTitle>
     <Description>PDF editor and study workspace</Description>
-    <Version>0.6.0</Version>
+    <Version>0.6.1</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <!-- Without this, switching the keyboard language raised an error inside the window every time. -->
     <PredefinedCulturesOnly>false</PredefinedCulturesOnly>

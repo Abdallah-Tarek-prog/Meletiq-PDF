@@ -7,7 +7,7 @@ const suites = fixtures.length ? fixtures : [
   'browser-tests.js', 'owner-batch-tests.js', 'agent-connector-tests.js', 'agent-drawing-tests.js', 'checker-regression-tests.js', 'new-features-tests.js', 'update-tests.js', 'split-view-tests.js',
   'tab-state-tests.js', 'session-review-tests.js', 'tool-review-tests.js', 'editing-save-review-tests.js',
   'markdown-editor-tests.js', 'markdown-colour-tests.js', 'input-review-tests.js', 'ui-tests.js',
-  'command-tests.js', 'study-tests.js', 'recovery-review-tests.js', 'page-menu-review-tests.js', 'reading-tabs-tests.js', 'box-words-tests.js', 'save-pictures-tests.js', 'lesson-edit-tests.js', 'smart-compress-tests.js', 'pdf-actions-tests.js',
+  'command-tests.js', 'study-tests.js', 'recovery-review-tests.js', 'page-menu-review-tests.js', 'reading-tabs-tests.js', 'box-words-tests.js', 'save-pictures-tests.js', 'lesson-edit-tests.js', 'smart-compress-tests.js', 'pdf-actions-tests.js', 'slow-pages-tests.js', 'zoom-tests.js', 'settings-tests.js',
 ];
 const report = process.env.PDFY_WEB_OVERRIDE ? 'tests/output/owner-baseline-results.json' : 'tests/output/owner-batch-results.json';
 const all = [];

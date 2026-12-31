@@ -10,6 +10,8 @@ import {
 import { makeViewport, type PageRef } from './model';
 
 GlobalWorkerOptions.workerSrc = 'vendor/pdf.worker.min.mjs';
+// Pages are drawn on a thread of their own, so a page that takes long to draw never holds up scrolling or zooming.
+GlobalWorkerOptions.rendererSrc = 'draw.worker.js';
 
 const BASE_OPTIONS = {
   cMapUrl: 'vendor/cmaps/',
@@ -78,6 +80,7 @@ export async function openPdf(blob: Blob, askPassword?: AskPassword, signal?: Ab
   };
   try {
     const pdf = await task.promise;
+    handOver(pdf.canvasFactory as CanvasFactory);
     return { pdf, password, close: () => { signal?.removeEventListener('abort',abort); return shutDown(task); }, readFrom: b => { transport.blob = b; }, intact: () => !transport.failed };
   } catch (err) {
     signal?.removeEventListener('abort',abort);
@@ -120,9 +123,30 @@ export function invert(m: number[]): number[] {
   return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[4] * m[3]) / d, (m[4] * m[1] - m[5] * m[0]) / d];
 }
 
-export interface RenderHandle { promise: Promise<void>; cancel(): void }
+export interface RenderHandle {
+  promise: Promise<void>;
+  cancel(): void;
+  /** Whether it is drawn on the thread for drawing, so the window stays free. Only when that thread cannot start is it not. */
+  aside(): boolean;
+}
 
-/** Draws a page (or part of it) to a canvas. Handles crop, rotation and blank pages. */
+type CanvasFactory = { getNoAlphaContext(canvas: HTMLCanvasElement): unknown };
+/** The canvases of pages on screen, and whether their picture comes from the thread for drawing. */
+const onScreen = new WeakMap<HTMLCanvasElement, () => boolean>();
+/** Lets those canvases take over the finished picture. The engine would copy it, which blocks the window for 30 to 90 ms. */
+function handOver(factory: CanvasFactory) {
+  const usual = factory.getNoAlphaContext;
+  factory.getNoAlphaContext = function (canvas) {
+    if (!onScreen.get(canvas)?.()) return usual.call(this, canvas);
+    return { drawImage: (picture: ImageBitmap) => canvas.getContext('bitmaprenderer', { alpha: false })!.transferFromImageBitmap(picture) };
+  };
+}
+
+/**
+ * Draws a page (or part of it) to a canvas. Handles crop, rotation and blank pages. Without the thread for drawing, the
+ * engine draws in steps in the window itself: between() is told how long the last one blocked it, in ms, and the next one
+ * waits for the promise it returns. Give it for a page on screen, whose canvas can then not be drawn on or read (see pixelsOf in pageColour.ts).
+ */
 export function renderToCanvas(
   pdfPage: PDFPageProxy | null,
   ref: PageRef,
@@ -131,12 +155,13 @@ export function renderToCanvas(
   offset: { x: number; y: number } = { x: 0, y: 0 },
   ocg?: Promise<unknown>,
   storage: boolean | 'content' = true,
+  between?: (took: number) => Promise<void> | undefined,
 ): RenderHandle {
   if (!pdfPage) {
     const ctx = canvas.getContext('2d', { alpha: false })!;
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    return { promise: Promise.resolve(), cancel() {} };
+    return { promise: Promise.resolve(), cancel() {}, aside: () => true };
   }
   const rotation = (((ref.baseRotate + ref.rotate) % 360) + 360) % 360;
   const box = ref.crop ?? ref.view;
@@ -152,7 +177,17 @@ export function renderToCanvas(
     annotationMode: storage === 'content' ? AnnotationMode.DISABLE : storage ? AnnotationMode.ENABLE_STORAGE : AnnotationMode.ENABLE,
     optionalContentConfigPromise: ocg as never,
   });
-  return { promise: task.promise, cancel: () => task.cancel() };
+  if (between) {
+    onScreen.set(canvas, () => task.isWorkerRendering);
+    let began = 0;
+    task.onContinue = (next: () => void) => {
+      if (task.isWorkerRendering) { next(); return; }
+      const go = () => { requestAnimationFrame(() => { began = performance.now(); }); next(); };
+      const wait = between(began ? performance.now() - began : 0);
+      if (wait) void wait.then(go); else go();
+    };
+  }
+  return { promise: task.promise, cancel: () => task.cancel(), aside: () => task.isWorkerRendering };
 }
 
 export { AnnotationMode };

@@ -10,6 +10,7 @@ import { ReadClock, type Visit } from '../core/visits';
 import { h, s } from '../ui/dom';
 import { canPick } from './diagram';
 import { annotNode, groupNode, selectionNode } from './overlay';
+import { lookOf, type Reading } from './looks';
 import { hasMedia, MediaLayer } from './media';
 import { buildOwnFields, buildWidgets, loadGhosts } from './widgets';
 import { TextLayer } from 'pdfjs-dist';
@@ -22,17 +23,34 @@ const MAX_CANVAS_PIXELS = 12_000_000; // About 48 MB for one page. Above this, a
 const LOW_MEMORY_CANVAS_PIXELS = 3_000_000;
 const MAX_DETAIL_PIXELS = 10_000_000;
 const SCROLL_WINDOW = 4_000_000;
+/** A page is slow when one step of drawing it blocks the window for longer than this, in ms. Soft shadows can take 400. */
+const SLOW_STEP = 45;
+/** Slow pages wait until scrolling has paused for this long, in ms: one on screen, and one further away. */
+const PAUSE_SEEN = 120, PAUSE_AHEAD = 300;
+/** A slow page on screen never stays blank longer than this because of scrolling, in ms. One with an older picture, as after a zoom, can wait. */
+const LONGEST_WAIT = 1000;
+/** A page drawn beside the window that takes longer than this, in ms, is slow too. The others are drawn meanwhile. */
+const SLOW_PAGE = 300;
+/** Slow pages kept drawn after they scroll away, so coming back does not draw them again. Each is 48 MB at most. */
+const KEEP_SLOW = 2;
 
-/** How pages look for reading. Without the graphics card, a CSS filter would be worked out again on every scroll frame. */
-export type Reading = 'normal' | 'night' | 'sepia';
-const LOOKS: Record<Reading, string> = { normal: '', night: 'invert(1) hue-rotate(180deg)', sepia: 'sepia(.5) brightness(.97) contrast(.96)' };
+/** The wheel or the fingers must rest this long before the pages are laid out and drawn sharp at the new zoom, in ms. */
+const ZOOM_REST = 180;
+/** How closely the pages follow a turn of the wheel: after this many ms, a third of the way is left. */
+const ZOOM_GLIDE = 45;
+/** Zooming out past this share of the size the pages were laid out for, they are laid out again on the way. Shrinking them further is slow. */
+const ZOOM_SHRINK = 0.6;
+/** The zoom the invisible text over a page is laid out for. Other zooms stretch it, as laying it out again blocks the window for up to 90 ms. */
+const TEXT_SCALE = 2;
 
-/** To a whole pixel of the screen. A page between pixels is blurred, and has to be resampled on every scroll frame. */
-const onPixel = (n: number) => { if (!getSettings().sharpScroll) return n; const k = window.devicePixelRatio || 1; return Math.round(n * k) / k; };
+/** To a whole pixel of the screen, for a place in something that starts at from. A page between pixels is blurred, and has to be resampled on every scroll frame. */
+const onPixel = (n: number, from = 0) => { if (!getSettings().sharpScroll) return n; const k = window.devicePixelRatio || 1; return Math.round((n + from) * k) / k - from; };
 
 export type LayoutMode = 'continuous' | 'facing' | 'single';
 export type FitMode = 'width' | 'page' | 'none';
 
+/** A place on a page, from 0 to 1 across and down it. */
+interface Spot { index: number; fx: number; fy: number }
 interface Row { y: number; h: number; w: number; pages: { index: number; x: number; w: number; h: number }[] }
 export interface TabViewState { page: number; top: number; left: number; scale: number; fit: FitMode; layout: LayoutMode }
 
@@ -63,6 +81,10 @@ export class PageView {
   /** Screen pixels per page pixel it was drawn for, which changes when the window moves to another screen. */
   renderedRatio = 0;
   needsRender = true;
+  /** Each drawing of the page gets a number, so one that was left waiting never replaces a newer one. */
+  renderRun = 0;
+  /** Drawing it blocks the window long enough to be felt while scrolling. */
+  slow = false;
   needsDetail = false;
   textLoaded = false;
   textLayer: TextLayer | null = null;
@@ -81,6 +103,7 @@ export class PageView {
   constructor(readonly page: PageRef) {
     this.el = h('div', { class: 'page', dataset: { pageId: page.id } });
     this.textHost = h('div', { class: 'textLayer' });
+    this.textHost.style.setProperty('--total-scale-factor', String(TEXT_SCALE));
     this.svg = s('svg', { class: 'overlay' }) as SVGSVGElement;
     this.annotsG = s('g');
     this.marksG = s('g');
@@ -130,23 +153,27 @@ export class PageView {
     this.detailScale = 0;
   }
 
-  /** Paints the night or sepia look of the page's pictures, once, or takes it off again. */
-  dress(reading: Reading) {
+  private dressRun = 0;
+  /** Gives the page's pictures the night or sepia look, or takes it off again. They keep what they show until it is painted. */
+  async dress(reading: Reading) {
+    const run = ++this.dressRun;
     for (const from of [this.canvas, this.detail]) {
       if (!from) continue;
-      this.undress(from);
-      if (reading === 'normal' || !getSettings().fastColours) continue;
-      const look = h('canvas', { class: 'look' });
-      look.width = from.width; look.height = from.height;
-      look.style.cssText = from.style.cssText;
-      if (from === this.detail) look.classList.add('detail');
-      const ctx = look.getContext('2d', { alpha: false })!;
-      ctx.filter = LOOKS[reading];
-      ctx.drawImage(from, 0, 0);
-      from.after(look);
-      from.style.display = 'none';
-      this.looks.set(from, look);
+      const look = await lookOf(from, reading);
+      if (run !== this.dressRun) return;
+      if (from === this.canvas || from === this.detail) this.wear(from, look);
     }
+  }
+
+  /** Shows this in place of one of the page's pictures, or that picture itself. */
+  wear(from: HTMLCanvasElement, look: HTMLCanvasElement | null) {
+    this.undress(from);
+    if (!look) return;
+    look.style.cssText = from.style.cssText;
+    if (from === this.detail) look.classList.add('detail');
+    from.after(look);
+    from.style.display = 'none';
+    this.looks.set(from, look);
   }
 
   undress(from: HTMLCanvasElement) {
@@ -236,6 +263,9 @@ export class Viewer {
   private originY = 0;
   private totalHeight = 0;
   private layoutWidth = 0;
+  private widest = 0;
+  /** Where the scroll area starts on the screen. At 125% that is often half a pixel off. */
+  private starts = { x: 0, y: 0 };
   private settling = false;
   private lowMemoryRendering = getSettings().lowMemoryRendering;
   private reading_: Reading = 'normal';
@@ -245,7 +275,7 @@ export class Viewer {
     this.scroller.dataset.reading = mode;
     // Otherwise the stylesheet's filter gives the pages their look.
     this.scroller.classList.toggle('painted', getSettings().fastColours);
-    for (const v of this.views.values()) v.dress(mode);
+    for (const v of this.views.values()) void v.dress(mode);
   }
   private scrolling = { sharp: getSettings().sharpScroll, fast: getSettings().fastColours };
   /** Follows the scrolling choices in Settings on the pages already open. */
@@ -307,23 +337,26 @@ export class Viewer {
     return held;
   }
   private frame = 0;
+  private scrolledAt = -Infinity;
   private rendering: PageView | null = null;
   private rerenderTimer = 0;
   private detailTimer = 0;
   private off: (() => void) | null = null;
   private ro: ResizeObserver;
   private sizeLoader = 0;
-  private zoomPreview: { scale: number; x: number; y: number; ox: number; oy: number } | null = null;
+  /** A zoom under way: what it shows, where it is going, and the spot of a page it holds under a point of the scroll area. */
+  private zoomPreview: { scale: number; target: number; spot: Spot | null; x: number; y: number; raf: number; at: number } | null = null;
   private zoomTimer = 0;
   private scaleLimit: { pages: PageRef[]; layout: LayoutMode; limit: number } | null = null;
   constructor(host: HTMLElement, private tabStates = new WeakMap<Session, TabViewState>()) {
     this.scroller = host;
     this.sizer = h('div', { class: 'sizer' });
     host.append(this.sizer);
-    host.addEventListener('scroll', () => this.schedule(), { passive: true });
+    host.addEventListener('scroll', () => { this.scrolledAt = performance.now(); this.schedule(); }, { passive: true });
     // The wheel or a click takes over from a glide straight away.
     for (const type of ['wheel', 'pointerdown', 'touchstart']) host.addEventListener(type, () => this.stopGlide(), { passive: true });
-    this.ro = new ResizeObserver(() => { if (this.session) this.relayout(true); });
+    // Scroll bars come and go during a zoom, and the layout follows at its end.
+    this.ro = new ResizeObserver(() => { if (this.session && !this.zoomPreview) this.relayout(true); });
     this.ro.observe(host);
     guardTextSelection();
     // Zooming and moving with the wheel, touchpad, middle button and fingers: see gestures.ts.
@@ -420,32 +453,129 @@ export class Viewer {
     return Math.max(0.1, Math.min(Number.isFinite(scale) ? scale : this.scale, this.scaleLimit.limit));
   }
 
-  get zoomScale() { return this.zoomPreview?.scale ?? this.scale; }
+  /** The zoom the reader has chosen, also while the pages are still on their way there. */
+  get zoomScale() { return this.zoomPreview?.target ?? this.scale; }
 
-  /** The compositor scales existing page layers during a gesture; layout and sharp rendering wait. */
-  previewZoom(scale: number, x: number, y: number) {
-    if (!getSettings().smootherZoom) { this.zoomAt(scale, x, y); return; }
-    if (!this.zoomPreview) {
-      const r = this.scroller.getBoundingClientRect();
-      this.zoomPreview = { scale: this.scale, x, y, ox: x - r.left + this.scroller.scrollLeft, oy: y - r.top + this.scroller.scrollTop };
-      this.sizer.style.transformOrigin = `${this.zoomPreview.ox}px ${this.zoomPreview.oy}px`;
+  /**
+   * Zooms by stretching the pages as they are, which costs almost nothing. The layout and the sharp drawing follow when
+   * the wheel or the fingers rest. Every page is already where the layout will put it, so nothing moves then.
+   * glide: a turn of the wheel, which the pages follow smoothly. fingers: the page stays under the moving fingers.
+   */
+  previewZoom(scale: number, clientX: number, clientY: number, how: 'glide' | 'fingers' | 'step' = 'step') {
+    if (!getSettings().smootherZoom || !this.session || !this.rows.length) { this.zoomAt(scale, clientX, clientY); return; }
+    const host = this.scroller.getBoundingClientRect(), x = clientX - host.left, y = clientY - host.top;
+    let p = this.zoomPreview;
+    if (!p) {
+      this.stopGlide();
+      p = this.zoomPreview = { scale: this.scale, target: this.scale, spot: null, x, y, raf: 0, at: 0 };
+      p.spot = this.spotUnder(x, y);
       this.scroller.classList.add('zooming');
       for (const v of this.views.values()) { v.task?.cancel(); v.detailTask?.cancel(); }
+    } else if (how === 'fingers') { p.x = x; p.y = y; }
+    else if (Math.hypot(x - p.x, y - p.y) > 3) { p.spot = this.spotUnder(x, y); p.x = x; p.y = y; }
+    p.target = this.safeScale(scale);
+    this.hooks.onScale?.(p.target);
+    if (how === 'glide' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      if (!p.raf) { p.at = performance.now(); p.raf = requestAnimationFrame(now => this.glideZoom(now)); }
+    } else {
+      cancelAnimationFrame(p.raf); p.raf = 0;
+      p.scale = p.target;
+      this.showZoom();
     }
-    this.zoomPreview.scale = this.safeScale(scale);
-    this.sizer.style.transform = `scale(${this.zoomPreview.scale / this.scale})`;
-    this.hooks.onScale?.(this.zoomPreview.scale);
     clearTimeout(this.zoomTimer);
-    this.zoomTimer = window.setTimeout(() => this.finishZoom(), 130);
+    this.zoomTimer = window.setTimeout(() => this.finishZoom(), ZOOM_REST);
   }
 
+  private glideZoom(now: number) {
+    const p = this.zoomPreview;
+    if (!p) return;
+    const left = Math.log(p.scale / p.target) * Math.exp(-Math.max(1, now - p.at) / ZOOM_GLIDE);
+    p.at = now;
+    p.scale = Math.abs(left) < 0.001 ? p.target : p.target * Math.exp(left);
+    p.raf = p.scale === p.target ? 0 : requestAnimationFrame(t => this.glideZoom(t));
+    this.showZoom();
+  }
+
+  /** Where the layout puts things at the zoom being shown, and how far it is scrolled then. In a long document, y counts from its start. */
+  private zoomedLayout(p: NonNullable<Viewer['zoomPreview']>) {
+    const k = p.scale / this.scale, inner = this.layout === 'facing' ? GAP : 0, sc = this.scroller;
+    const width = sc.clientWidth, height = sc.clientHeight;
+    // The gaps between the pages do not grow.
+    const rowAt = (r: number) => { const row = this.rows[r], gaps = GAP * (this.layout === 'single' ? 1 : r + 1); return { y: gaps + (row.y - gaps) * k, h: row.h * k, w: inner + (row.w - inner) * k }; };
+    const box = (index: number) => {
+      const r = this.rowOf[index], row = rowAt(r), at = this.rows[r].pages.findIndex(q => q.index === index), item = this.rows[r].pages[at];
+      const w = item.w * k, ht = item.h * k, start = Math.max(GAP, (Math.max(this.layoutWidth, row.w + GAP * 2) - row.w) / 2);
+      return { x: start + GAP * at + (item.x - GAP * at) * k, y: row.y + (row.h - ht) / 2, w, h: ht };
+    };
+    let left = 0, top = 0;
+    if (p.spot) {
+      const b = box(p.spot.index), last = rowAt(this.layout === 'single' ? this.rowOf[this.current] : this.rows.length - 1), strip = this.stripHeight('tabs');
+      const wide = inner + (this.widest - inner) * k + GAP * 2, tall = Math.max(last.y + last.h + GAP + this.bottomInset, strip && height + strip);
+      left = Math.max(0, Math.min(b.x + p.spot.fx * b.w - p.x, wide - width));
+      top = Math.max(0, Math.min(b.y + p.spot.fy * b.h - p.y, tall - height));
+    }
+    return { k, rowAt, box, left, top, height };
+  }
+
+  /** The place on a page under a point of the scroll area, as the pages are shown now. */
+  private spotUnder(x: number, y: number): Spot | null {
+    const at = this.zoomPreview!, z = at.scale === this.scale && !at.spot ? null : this.zoomedLayout(at);
+    let best: Spot | null = null, bestD = Infinity;
+    for (const v of this.views.values()) {
+      const index = this.session!.indexOfPage(v.page);
+      if (index < 0 || (this.layout === 'single' && index !== this.current)) continue;
+      const b = z ? z.box(index) : this.pageBox(index), bx = b.x - (z ? z.left : this.scroller.scrollLeft), by = b.y - (z ? z.top : this.scroller.scrollTop);
+      const d = Math.hypot(Math.max(bx - x, 0, x - bx - b.w), Math.max(by - y, 0, y - by - b.h));
+      if (d < bestD) { bestD = d; best = { index, fx: (x - bx) / (b.w || 1), fy: (y - by) / (b.h || 1) }; }
+    }
+    return best;
+  }
+
+  /** Stretches and moves each page to where it is at the zoom being shown. */
+  private showZoom() {
+    const p = this.zoomPreview, session = this.session;
+    if (!p?.spot || !session) return;
+    if (p.scale / this.scale < ZOOM_SHRINK) { this.layOutZoom(p, p.scale); return; }
+    const z = this.zoomedLayout(p), { scrollLeft, scrollTop } = this.scroller;
+    // Zooming out brings more pages into view. They are white until they are drawn.
+    const seen = (r: number) => { const row = z.rowAt(r); return row.y < z.top + z.height && row.y + row.h > z.top; };
+    if (z.k < 1 && this.layout !== 'single') for (const way of [-1, 1]) {
+      for (let r = this.rowOf[p.spot.index] + way; r >= 0 && r < this.rows.length && seen(r) && this.views.size < 40; r += way) {
+        for (const item of this.rows[r].pages) if (!this.views.has(session.pages[item.index].id)) this.mount(session.pages[item.index]);
+      }
+    }
+    for (const v of this.views.values()) {
+      const index = session.indexOfPage(v.page);
+      if (index < 0) continue;
+      const b = z.box(index), now = this.pageBox(index);
+      v.el.style.willChange = 'transform';
+      v.el.style.transform = `translate(${b.x - z.left + scrollLeft - now.x}px, ${b.y - z.top + scrollTop - now.y}px) scale(${z.k})`;
+    }
+  }
+
+  /** Ends a zoom under way: lays the pages out at the zoom it was going to and draws them sharp. */
   finishZoom() {
     const p = this.zoomPreview;
     if (!p) return;
-    clearTimeout(this.zoomTimer); this.zoomPreview = null;
-    this.sizer.style.removeProperty('transform'); this.sizer.style.removeProperty('transform-origin');
+    clearTimeout(this.zoomTimer); cancelAnimationFrame(p.raf); this.zoomPreview = null;
+    for (const v of this.views.values()) v.el.style.removeProperty('will-change');
     this.scroller.classList.remove('zooming');
-    this.zoomAt(p.scale, p.x, p.y);
+    this.layOutZoom(p, p.target);
+  }
+
+  private layOutZoom(p: NonNullable<Viewer['zoomPreview']>, scale: number) {
+    for (const v of this.views.values()) v.el.style.removeProperty('transform');
+    if (scale !== this.scale) this.fit = 'none';
+    this.scale = scale;
+    this.relayout(false);
+    if (p.spot) this.hold(p.spot, p.x, p.y);
+  }
+
+  /** Scrolls so that this place on a page is at this point of the scroll area, as far as there is room to scroll. */
+  private hold(spot: Spot, x: number, y: number) {
+    const b = this.pageBox(spot.index);
+    this.scroller.scrollLeft = b.x + spot.fx * b.w - x;
+    this.setLogicalTop(b.y + this.originY + spot.fy * b.h - y);
   }
 
   private onChange(c: Change) {
@@ -487,6 +617,7 @@ export class Viewer {
   stopGlide() { if (this.glide) { cancelAnimationFrame(this.glide.raf); this.glide = null; } }
   /** Space: glides to the next page at the same zoom, so the whole page shows; a page taller than the window goes a screen at a time. */
   glidePage(dir: 1 | -1) {
+    this.finishZoom();
     const rows = this.rows, sc = this.scroller;
     if (!rows.length) return;
     const viewH = sc.clientHeight, m = GAP, step = Math.max(40, viewH - 48);
@@ -534,6 +665,8 @@ export class Viewer {
       this.scale = this.safeScale(this.fitScale());
       this.hooks.onScale?.(this.scale);
     }
+    const { left, top } = this.scroller.getBoundingClientRect();
+    this.starts = { x: left, y: top };
     const pages = session.pages;
     const rows: Row[] = [];
     this.rowOf = new Array(pages.length);
@@ -561,8 +694,11 @@ export class Viewer {
     this.pagesHeight = singleH + this.bottomInset;
     this.makeRoom();
     this.originY = Math.min(this.originY, Math.max(0, this.totalHeight - SCROLL_WINDOW));
+    this.widest = maxW;
     this.sizer.style.width = `${maxW + GAP * 2}px`;
     for (const v of this.views.values()) { this.placeView(v); v.needsRender = this.outOfDate(v) || v.needsRender; }
+    // A scroll bar that came or went leaves the pages off the middle.
+    if (this.scroller.clientWidth !== this.layoutWidth) { this.layoutWidth = this.scroller.clientWidth; for (const v of this.views.values()) this.placeView(v); }
     this.restoreAnchor(anchor);
     this.schedule();
   }
@@ -624,8 +760,10 @@ export class Viewer {
 
     const keep = new Set<string>();
     const top = this.logicalTop(), screen = this.scroller.clientHeight;
-    const lo = this.layout === 'single' ? first : this.findRow(Math.max(0, top - screen));
-    const hi = this.layout === 'single' ? last : this.findRow(top + screen * 2);
+    // At least the whole page before and after, so they are drawn while the reader is still on this one.
+    const beside = this.layout === 'single' || this.lowMemoryRendering ? 0 : 1;
+    const lo = this.layout === 'single' ? first : Math.max(0, Math.min(first - beside, this.findRow(Math.max(0, top - screen))));
+    const hi = this.layout === 'single' ? last : Math.min(this.rows.length - 1, Math.max(last + beside, this.findRow(top + screen * 2)));
     for (let r = lo; r <= hi; r++) {
       if (this.layout === 'single' && r !== first) continue;
       for (const item of this.rows[r].pages) {
@@ -634,7 +772,9 @@ export class Viewer {
         if (!this.views.has(page.id)) this.mount(page);
       }
     }
-    for (const [id, v] of this.views) {
+    const away = [...this.views].filter(([id]) => !keep.has(id));
+    for (const v of this.slowOnes(away.map(([, v]) => v))) keep.add(v.page.id);
+    for (const [id, v] of away) {
       if (!keep.has(id)) {
         if (this.rendering === v) this.rendering = null;
         v.dispose();
@@ -645,6 +785,35 @@ export class Viewer {
     this.drawTemporaryInk();
     clearTimeout(this.detailTimer);
     this.detailTimer = window.setTimeout(() => this.refreshDetails(), 140);
+  }
+
+  /** Of the pages that scrolled away, the nearest slow ones that are fully drawn. Videos and lessons must stop, so not those. */
+  private slowOnes(away: PageView[]): PageView[] {
+    if (this.layout === 'single' || this.lowMemoryRendering) return [];
+    const far = (v: PageView) => Math.abs((this.session?.indexOfPage(v.page) ?? 0) - this.current);
+    return away.filter(v => v.slow && v.canvas && !v.task && !v.media && !v.needsRender && !this.outOfDate(v)).sort((a, b) => far(a) - far(b)).slice(0, KEEP_SLOW);
+  }
+
+  /** Called between the steps of drawing a page. A slow one waits here while the reader scrolls, and lets the others go first. */
+  private between(v: PageView, waited: { ms: number }, took: number): Promise<void> | undefined {
+    if (took > SLOW_STEP) v.slow = true;
+    if (!v.slow) return undefined;
+    const left = () => {
+      const top = this.scroller.scrollTop, y = parseFloat(v.el.style.top), seen = y < top + this.scroller.clientHeight && y + parseFloat(v.el.style.height) > top;
+      if (seen && !v.canvas && waited.ms >= LONGEST_WAIT) return 0;
+      return this.scrolledAt + (seen ? PAUSE_SEEN : PAUSE_AHEAD) - performance.now();
+    };
+    if (left() <= 0 && took <= SLOW_STEP) return undefined;
+    return (async () => {
+      // A turn of the wheel during a long step is only noticed after it.
+      if (took > SLOW_STEP) await new Promise(r => setTimeout(r, 20));
+      if (left() > 0 && this.rendering === v) { this.rendering = null; this.pump(); }
+      const from = performance.now(), before = waited.ms;
+      for (let ms = left(); ms > 0 && this.views.get(v.page.id) === v; ms = left()) {
+        await new Promise(r => setTimeout(r, Math.min(ms, 60)));
+        waited.ms = before + performance.now() - from;
+      }
+    })();
   }
 
   private mount(page: PageRef) {
@@ -667,7 +836,6 @@ export class Viewer {
     v.svg.setAttribute('height', String(box.h));
     v.annotsG.setAttribute('transform', `matrix(${v.vp.m.join(' ')})`);
     this.fitDetail(v);
-    v.textHost.style.setProperty('--total-scale-factor', String(this.scale));
     this.positionTextLayer(v);
     this.drawSelection(v);
     this.hooks.drawMatches?.(v);
@@ -700,7 +868,7 @@ export class Viewer {
     const row = this.rows[this.rowOf[index]];
     const item = row.pages.find(p => p.index === index)!;
     const centred = Math.max(GAP, (Math.max(this.layoutWidth, row.w + GAP * 2) - row.w) / 2);
-    return { x: onPixel(centred + item.x), y: onPixel(row.y - this.originY + (row.h - item.h) / 2), w: item.w, h: item.h };
+    return { x: onPixel(centred + item.x, this.starts.x), y: onPixel(row.y - this.originY + (row.h - item.h) / 2, this.starts.y), w: item.w, h: item.h };
   }
 
   /** Changes the size of a page while everything on it stays where it is on the screen, as far as there is room to scroll. */
@@ -717,8 +885,8 @@ export class Viewer {
     this.schedule();
   }
 
-  /** The page under a point of the scroll area, and where on it the point is, from 0 to 1. */
-  private pageSpot(x: number, y: number): { index: number; fx: number; fy: number } | null {
+  /** The page under a point of the scroll area, and where on it the point is. */
+  private pageSpot(x: number, y: number): Spot | null {
     if (!this.rows.length) return null;
     const row = this.rows[this.layout === 'single' ? this.rowOf[this.current] : this.findRow(y + this.originY)];
     if (!row) return null;
@@ -738,11 +906,12 @@ export class Viewer {
     const full = viewportFor({ ...p, crop: null }, this.scale);
     const [cx, cy] = toScreen(v.vp, 0, 0);
     const [fx, fy] = toScreen(full, 0, 0);
-    const st = v.textHost.style;
+    const st = v.textHost.style, k = this.scale / TEXT_SCALE;
     st.left = `${cx - fx}px`;
     st.top = `${cy - fy}px`;
-    st.width = `${full.width}px`;
-    st.height = `${full.height}px`;
+    st.width = `${full.width / k}px`;
+    st.height = `${full.height / k}px`;
+    st.transform = `scale(${k})`;
   }
 
   drawAnnots(v: PageView) {
@@ -926,7 +1095,9 @@ export class Viewer {
     const session = this.session!;
     this.rendering = v;
     v.needsRender = false;
-    const scale = this.scale;
+    const scale = this.scale, run = ++v.renderRun, began = performance.now();
+    v.task?.cancel();
+    const goOn = window.setTimeout(() => { if (v.task?.aside() && this.rendering === v) { this.rendering = null; this.pump(); } }, SLOW_PAGE);
     let canvas: HTMLCanvasElement | null = null;
     try {
       const pdfPage = await session.pdfPage(v.page);
@@ -952,9 +1123,14 @@ export class Viewer {
       if (exact) { canvas.style.width = `${100 * canvas.width / target.width}%`; canvas.style.height = `${100 * canvas.height / target.height}%`; }
 
       const ocg = v.page.source ? session.sources.get(v.page.source)?.ocg : undefined;
-      const handle = renderToCanvas(pdfPage, v.page, canvas, pixelScale, undefined, ocg);
+      const waited = { ms: 0 };
+      const handle = renderToCanvas(pdfPage, v.page, canvas, pixelScale, undefined, ocg, true, took => this.between(v, waited, took));
       v.task = handle;
       await handle.promise;
+      if (run !== v.renderRun) { canvas.width = 0; return; }
+      if (handle.aside()) v.slow = performance.now() - began > SLOW_PAGE;
+      const reading = this.reading_, look = await lookOf(canvas, reading);
+      if (run !== v.renderRun) { canvas.width = 0; return; }
       v.task = null;
       if (this.views.get(v.page.id) !== v || this.session !== session || scale !== this.scale || dpr !== this.pixelRatio()) { canvas.width = 0; v.needsRender = true; return; }
 
@@ -967,7 +1143,8 @@ export class Viewer {
       else if (v.detail) v.detailStale = true;
       v.renderedAt = scale;
       v.renderedRatio = dpr;
-      v.dress(this.reading_);
+      v.wear(canvas, look);
+      if (reading !== this.reading_) void v.dress(this.reading_);
       v.failed = false;
       v.el.classList.remove('failed');
       if (scale !== this.scale) v.needsRender = true;
@@ -979,6 +1156,8 @@ export class Viewer {
       }
     } catch (err) {
       if (canvas) { canvas.width = 0; }
+      if (run !== v.renderRun) return;
+      v.task = null;
       // A document closed while its page was being drawn is not a failure.
       if (this.session !== session) return;
       if (!isCancelled(err)) {
@@ -989,7 +1168,8 @@ export class Viewer {
         v.needsRender = true;
       }
     } finally {
-      if (this.rendering === v) this.rendering = null;
+      clearTimeout(goOn);
+      if (this.rendering === v && run === v.renderRun) this.rendering = null;
       this.pump();
       if (v.needsDetail && this.views.has(v.page.id)) this.refreshDetail(v);
     }
@@ -1013,7 +1193,7 @@ export class Viewer {
         // Filter only identical, effectively coincident text; the PDF bitmap is untouched.
         textContentSource: uniqueText(pdfPage.streamTextContent({ includeMarkedContent: true, disableNormalization: true })),
         container: v.textHost,
-        viewport: pdfPage.getViewport({ scale: this.scale, rotation: (v.page.baseRotate + v.page.rotate) % 360 }),
+        viewport: pdfPage.getViewport({ scale: TEXT_SCALE, rotation: (v.page.baseRotate + v.page.rotate) % 360 }),
       });
       // The engine sizes the layer with a formula of its own, which left it squashed into the top of
       // the page until the next zoom: words could not be selected where they show, and a press on
@@ -1065,9 +1245,11 @@ export class Viewer {
       canvas.style.width = `${canvas.width / k}px`;
       canvas.style.height = `${canvas.height / k}px`;
       const ocg = v.page.source ? session.sources.get(v.page.source)?.ocg : undefined;
-      const handle = renderToCanvas(pdfPage, v.page, canvas, scale * k, { x: x0 * k, y: y0 * k }, ocg);
+      const waited = { ms: 0 };
+      const handle = renderToCanvas(pdfPage, v.page, canvas, scale * k, { x: x0 * k, y: y0 * k }, ocg, true, took => this.between(v, waited, took));
       v.detailTask = handle;
       await handle.promise;
+      const reading = this.reading_, look = await lookOf(canvas, reading);
       // Zoomed again, or a newer sharp part was started meanwhile: this one is out of date.
       const base = current();
       if (!base) { canvas.width = canvas.height = 0; return; }
@@ -1079,7 +1261,8 @@ export class Viewer {
       v.detailStale = false;
       canvas.dataset.scale = String(scale);
       if (old) { v.undress(old); old.width = old.height = 0; old.remove(); }
-      v.dress(this.reading_);
+      v.wear(canvas, look);
+      if (reading !== this.reading_) void v.dress(this.reading_);
     } catch (err) {
       if (canvas) canvas.width = canvas.height = 0;
       if (current() && !isCancelled(err)) console.warn('Detail render', err);
@@ -1138,11 +1321,8 @@ export class Viewer {
     const spot = this.pageSpot(px, py);
     const k = this.safeScale(next) / this.scale;
     this.setScale(next);
-    if (spot && this.rows[this.rowOf[spot.index]]) {
-      const b = this.pageBox(spot.index);
-      this.scroller.scrollLeft = b.x + spot.fx * b.w - sx;
-      this.setLogicalTop(b.y + this.originY + spot.fy * b.h - sy);
-    } else {
+    if (spot && this.rows[this.rowOf[spot.index]]) this.hold(spot, sx, sy);
+    else {
       this.scroller.scrollLeft = px * k - sx;
       this.setLogicalTop((py + this.originY) * k - sy);
     }
@@ -1200,6 +1380,7 @@ export class Viewer {
 
   /** Shows a page. */
   goTo(index: number, offsetTop = 0) {
+    this.finishZoom();
     const pages = this.session?.pages;
     if (!pages?.length) return;
     const from = this.reading();

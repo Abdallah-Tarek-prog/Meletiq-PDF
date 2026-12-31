@@ -3012,7 +3012,7 @@ export class App {
   zoomBy(k: number) {
     if (!this.session) return;
     const host = this.viewer.scroller.getBoundingClientRect();
-    this.viewer.zoomAt(this.viewer.scale * k, host.left + host.width / 2, host.top + host.height / 2);
+    this.viewer.previewZoom(this.viewer.zoomScale * k, host.left + host.width / 2, host.top + host.height / 2, 'glide');
   }
 
   setReading(mode: 'normal' | 'night' | 'sepia') {

@@ -112,11 +112,11 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
     // or small and fractional) keeps scrolling. This only chooses between scroll and zoom.
     const wheelLike = e.deltaMode !== 0 || (e.deltaX === 0 && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 50);
     const zoom = e.ctrlKey || e.metaKey || (getSettings().wheelZooms && wheelLike && !e.shiftKey && !e.altKey);
-    if (!zoom) return;
+    if (!zoom) { viewer.finishZoom(); return; }
     e.preventDefault();
     // A pinch's pixels are the browser's own measure of the fingers' movement, so they map straight
     // to scale. A mouse wheel click of 100 pixels is about a 20% step.
-    viewer.previewZoom(viewer.zoomScale * Math.exp(-px * (pinch ? 0.01 : 0.0018)), e.clientX, e.clientY);
+    viewer.previewZoom(viewer.zoomScale * Math.exp(-px * (pinch ? 0.01 : 0.0018)), e.clientX, e.clientY, pinch ? 'step' : 'glide');
   }, { passive: false });
 
   // ---- Middle button: click once to scroll with the pointer, click again to stop ----
@@ -163,9 +163,8 @@ export function installGestures(viewer: Viewer, hooks: GestureHooks) {
       const [a, b] = [...touches.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-      viewer.previewZoom(pinch.scale * (dist / pinch.dist), mx, my);
-      sc.scrollLeft -= mx - pinch.mx;
-      sc.scrollTop -= my - pinch.my;
+      viewer.previewZoom(pinch.scale * (dist / pinch.dist), mx, my, 'fingers');
+      if (!getSettings().smootherZoom) { sc.scrollLeft -= mx - pinch.mx; sc.scrollTop -= my - pinch.my; }
       pinch.mx = mx; pinch.my = my;
     }
   });

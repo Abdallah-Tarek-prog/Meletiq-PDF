@@ -89,7 +89,7 @@ await test('Selection: duplicate PDF text must not stack selection blocks or cop
   await window.__shot('owner-selection');
   ok(selectable.length===1, `${selectable.length} selectable spans overlap the same text; selection backgrounds and copied words stack`);
   ok(window.getSelection().toString().split('Overlapping').length===2,'Copied text is duplicated');
-  app.viewer.setScale(4);await wait(450);ok(v.textHost.clientWidth===Math.round(v.vp.width),'Text layer size no longer matches the page');
+  app.viewer.setScale(4);await wait(450);ok(Math.abs(v.textHost.getBoundingClientRect().width-v.vp.width)<1,'Text layer size no longer matches the page');
   window.getSelection().removeAllRanges();
 });
 const mouse = (type, x, y, buttons = type === 'mouseReleased' ? 0 : 1) => window.__cdp('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons, clickCount: 1 });
@@ -181,12 +181,12 @@ await test('Page and zoom controls: hidden by default, Ctrl+G peeks, floating an
 });
 await test('Zoom: above old cap, bounded canvases and immediate compositor preview', async () => {
   const s=await doc(); const v=app.viewer; B.saveSettings({smootherZoom:true});
-  const rows=v.rows, scale=v.scale, r=v.scroller.getBoundingClientRect(); v.previewZoom(2,r.left+200,r.top+200);
-  ok(v.sizer.style.transform==='scale(2)'&&v.scale===scale&&v.rows===rows,'Gesture triggered layout instead of a compositor preview');
-  await wait(500); ok(v.scale===2&&!v.sizer.style.transform,'Gesture did not settle');
+  const rows=v.rows, scale=v.scale, r=v.scroller.getBoundingClientRect(), el=v.views.get(s.pages[0].id).el, wide=el.getBoundingClientRect().width; v.previewZoom(2,r.left+200,r.top+200);
+  ok(Math.abs(el.getBoundingClientRect().width/wide-2/scale)<.01&&v.scale===scale&&v.rows===rows,'Gesture triggered layout instead of a compositor preview');
+  await wait(500); ok(v.scale===2&&!el.style.transform,'Gesture did not settle');
   v.setScale(64); await wait(1000); ok(v.scale===64,'Old zoom cap remains');
   for(const page of v.views.values()) { if(page.canvas) ok(page.canvas.width*page.canvas.height<=12_000_000&&Math.max(page.canvas.width,page.canvas.height)<=8192,'Base canvas unbounded'); if(page.detail) ok(page.detail.width*page.detail.height<10_020_000,'Detail canvas unbounded'); }
-  B.saveSettings({smootherZoom:false}); v.previewZoom(1,r.left+200,r.top+200); ok(v.scale===1&&!v.sizer.style.transform,'Low-memory zoom option ignored'); B.saveSettings({smootherZoom:true});
+  B.saveSettings({smootherZoom:false}); v.previewZoom(1,r.left+200,r.top+200); ok(v.scale===1&&!el.style.transform,'Low-memory zoom option ignored'); B.saveSettings({smootherZoom:true});
 });
 await test('Text editor: both page edges cannot widen or internally scroll the page', async () => {
   const s=await doc(),p=s.pages[0],v=app.viewer.views.get(p.id); app.tools.setTool('hand');

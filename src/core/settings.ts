@@ -87,7 +87,7 @@ export interface PenSettings {
 
 export const DEFAULT_PEN: PenSettings = { drawWith: 'any', cursor: 'dot', smoothing: 'light', sideButton: 'eraser', tailErases: true, autoInk: false };
 
-const DEFAULTS: Settings = {
+export const DEFAULTS: Settings = {
   author: 'Meletiq PDF user', reopenAtLastPage: true, lookup: false, mdTheme: 'obsidian-light', ocrLang: 'eng', prefSet: '', onlineDict: true, dictTab: 'cambridge', dictDocked: false,
   pagesView: 'editor', editorThumb: 200, pen: DEFAULT_PEN, wheelZooms: false, guideSeen: '',
   autocorrect: true, autoCapitalize: true, pdfScripts: 'all', askWebPages: false, agentAccess: false, readVoice: 'af_heart', readSpeed: 1,

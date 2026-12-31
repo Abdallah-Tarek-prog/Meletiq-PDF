@@ -8,6 +8,7 @@ import { angleOfAll, boundsOf, canHold, canTurn, connect, follows, frameOf, grou
 import { ownCopy, paintOrder } from '../core/stack';
 import { arranged, blocksOf, canPick, connects, holdAt, inFrame, moved, pickedWith, resized, stepInto, stretched, wholeGroups, type Arrange } from './diagram';
 import { LiveStyle } from './livestyle';
+import { pixelsOf } from './pageColour';
 import { neighbours, snapMove, snapPoint, snapSize, SNAP_REACH, type Side } from './snap';
 import { fitMarkdown, marksFor } from '../study/box';
 import { boxOfWords, caretNear, lettersChosen, placesChosen, wordAround } from '../study/words';
@@ -1894,8 +1895,7 @@ function sampleColours(v: PageView, x0: number, y0: number, x1: number, y1: numb
   if (!c) return { bg: '#ffffff', fg: '#000000' };
   const kx = c.width / parseFloat(v.el.style.width), ky = c.height / parseFloat(v.el.style.height);
   try {
-    const ctx = c.getContext('2d')!;
-    const data = ctx.getImageData(Math.max(0, x0 * kx), Math.max(0, y0 * ky), Math.max(1, (x1 - x0) * kx), Math.max(1, (y1 - y0) * ky)).data;
+    const data = pixelsOf(c, Math.max(0, x0 * kx), Math.max(0, y0 * ky), (x1 - x0) * kx, (y1 - y0) * ky);
     const counts = new Map<number, number>();
     for (let i = 0; i < data.length; i += 4) {
       const key = ((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3);

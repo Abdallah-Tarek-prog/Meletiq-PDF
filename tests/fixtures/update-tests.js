@@ -455,7 +455,7 @@ await test('Settings: clear sections, a theme gallery with pictures, and your ow
   void app.settingsDialog();
   const dlg = await until(() => document.querySelector('.settings'), 3000, 'Settings');
   const sections = [...dlg.querySelectorAll('.st-nav-item')].map(b => b.textContent);
-  for (const n of ['Appearance', 'Pen and tablet', 'Pages, scrolling and saving', 'Study tools', 'Quick setups', 'General and help']) ok(sections.includes(n), `${n} section`);
+  for (const n of ['Appearance', 'Scrolling and zoom', 'Window and toolbars', 'Pen and tablet', 'Opening and saving', 'Study tools', 'Quick setups', 'General and help']) ok(sections.includes(n), `${n} section`);
   const cards = dlg.querySelectorAll('.st-theme:not(.new)');
   ok(cards.length >= 9, `${cards.length} theme cards`);
   ok(dlg.querySelector('.theme-mini[data-ui-theme="forest"]'), 'each card is a picture in its own colours');

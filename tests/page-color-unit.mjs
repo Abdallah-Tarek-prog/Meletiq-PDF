@@ -25,7 +25,18 @@ globalThis.window = globalThis;
 globalThis.requestAnimationFrame = fn => setTimeout(() => fn(performance.now()), 0);
 globalThis.location ??= { hostname: 'local', origin: 'http://local' };
 globalThis.localStorage = { getItem: () => null, setItem() {} };
-globalThis.document = { createElement: tag => { assert.equal(tag, 'canvas'); return createCanvas(1, 1); } };
+/** Reads of the copies that page colours are read from: how big each copy was, and what was read of it. */
+let reads = [], unreadable = false;
+globalThis.document = { createElement: tag => {
+  assert.equal(tag, 'canvas');
+  const c = createCanvas(1, 1), get = c.getContext.bind(c);
+  c.getContext = (...how) => {
+    const g = get(...how), read = g.getImageData.bind(g);
+    g.getImageData = (...at) => { if (unreadable) throw new Error('lost'); reads.push([c.width, c.height, ...at.slice(2)]); return read(...at); };
+    return g;
+  };
+  return c;
+} };
 globalThis.getSelection = () => null;
 globalThis.__pdfjs = pdfjs;
 
@@ -67,14 +78,13 @@ const test = async (name, fn) => {
 
 // ---- A page on screen ----
 
-let reads = [];
-/** A drawn picture: a ground colour, then coloured boxes given as shares of it. Every read is written down. */
+/** A drawn picture: a ground colour, then coloured boxes given as shares of it. Like a page's, it only shows, and cannot be read itself. */
 function picture(w, h, ground, boxes = []) {
-  const c = createCanvas(w, h), g = c.getContext('2d'), read = g.getImageData.bind(g);
+  const c = createCanvas(w, h), g = c.getContext('2d');
   if (ground) { g.fillStyle = ground; g.fillRect(0, 0, w, h); }
   for (const [colour, x, y, bw, bh] of boxes) { g.fillStyle = colour; g.fillRect(x * w, y * h, bw * w, bh * h); }
-  g.getImageData = (...at) => { reads.push(at); return read(...at); };
-  c.getContext = () => g;
+  g.getImageData = () => { throw new Error('a page picture cannot be read'); };
+  c.getContext = () => null;
   return c;
 }
 globalThis.DOMPoint = class { constructor(x, y) { this.x = x; this.y = y; } matrixTransform(f) { return f(this); } };
@@ -119,7 +129,7 @@ await test('it holds while the page is stretched for a moment during a zoom, and
 await test('one pixel is read, never the whole page', () => {
   reads = [];
   m.pageColourAt(view(picture(2000, 3000, ...BANDS)), 200, 200, 1);
-  assert.deepEqual(reads.map(r => r.slice(2)), [[1, 1]]);
+  assert.deepEqual(reads, [[1, 1, 1, 1]]);
 });
 
 await test('zoomed far in, the sharp part is read where it is up to date, and the page itself everywhere else', () => {
@@ -140,8 +150,8 @@ await test('off the page, or on a page not drawn yet, there is no colour', () =>
   assert.equal(m.pageColourAt(view(createCanvas(0, 0)), 200, 200, 1), null);
   assert.equal(m.pageColourAt(view(picture(400, 600, null)), 200, 200, 1), null, 'nothing painted');
   assert.equal(m.pageColourAt(view(picture(400, 600, RED), { w: 0, h: 0 }), 100, 50, 1), null, 'a page with no size');
-  const broken = picture(400, 600, RED); broken.getContext('2d').getImageData = () => { throw new Error('lost'); };
-  assert.equal(m.pageColourAt(view(broken), 200, 200, 1), null, 'a picture that cannot be read');
+  unreadable = true;
+  try { assert.equal(m.pageColourAt(view(picture(400, 600, RED)), 200, 200, 1), null, 'a picture that cannot be read'); } finally { unreadable = false; }
 });
 
 await test('locked and flattened shapes count as part of the page; highlights and what is outside them do not', () => {

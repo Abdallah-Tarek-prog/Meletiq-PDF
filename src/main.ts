@@ -3,6 +3,7 @@ import { tellGraphics } from './ui/graphics';
 import { App } from './app';
 import { installAgentConnector } from './features/agents';
 import * as jobs from './core/jobs';
+import { pixelsOf } from './view/pageColour';
 import * as engine from './core/engine';
 import { Session } from './core/session';
 import * as recovery from './features/recovery';
@@ -98,5 +99,5 @@ askNaturalState();
 if (location.hostname === 'localhost' || new URLSearchParams(location.search).has('test')) {
   Object.assign(window, { __agentConnector: agentConnector, __fileLocations: { onLocationMessage, installNativePickers, rememberLocation } });
   Object.assign(window, { __naturalVoice: { onVoiceMessage }, __appUpdates: { onUpdateMessage }, __ownerBatch: { getSettings, saveSettings, readWorkspace, erasePath } });
-  Object.assign(window, { __pdfy: app, __api: { ...jobs, ...engine, ...recovery, ...images, ...decor, ...convert, ...compare, ...xfdf, ...search, ...decoders, ...detect, ...batch, ...ocr, ...office, ...sign, ...docmodel, ...docxEditor, ...study, ...library, makePaperPdf, rememberSaved, GUIDE_VERSION, installedFonts, addFontFiles, applyUiTheme, unzipSync, strFromU8, Session } });
+  Object.assign(window, { __pdfy: app, __api: { ...jobs, ...engine, pixelsOf, ...recovery, ...images, ...decor, ...convert, ...compare, ...xfdf, ...search, ...decoders, ...detect, ...batch, ...ocr, ...office, ...sign, ...docmodel, ...docxEditor, ...study, ...library, makePaperPdf, rememberSaved, GUIDE_VERSION, installedFonts, addFontFiles, applyUiTheme, unzipSync, strFromU8, Session } });
 }
