@@ -3,6 +3,7 @@
 
 import { Marked, type Tokens } from 'marked';
 import { texToInline } from './math';
+import { lettersOf } from './words';
 
 const esc = (t: string) => t.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -177,6 +178,11 @@ async function typesetIn(el: HTMLElement) {
       n.textContent = `$${tex}$  (${(err as Error).message})`;
     }
   }));
+}
+
+/** The letters a note shows, which its marks are counted in. */
+export function markdownLetters(text: string): string {
+  return lettersOf(clean(md.parse(text, { async: false }) as string));
 }
 
 /** The finished formatted text as one string, for saving. */

@@ -2,6 +2,7 @@
 // If the app closes unexpectedly, the next start offers them back.
 
 import type { Annot, Bookmark, BuildOptions, ImageAsset, PageRef } from '../core/model';
+import { ghostTags } from '../core/records';
 import type { Session } from '../core/session';
 
 const DB = 'pdfy-recovery';
@@ -96,7 +97,9 @@ export async function saveJournal(session: Session): Promise<void> {
       ...p,
       // Existing annotations are re-read from the file, so only our own need storing.
       annots: p.annots.filter(a => !a.ghost).map(a => {
-        const { image, ...rest } = a;
+        const { image, drawn: _look, ...rest } = a;
+        // Its look is read from the file again. A picture brings its own, kept below.
+        if (rest.restacked) rest.restacked = image ? undefined : { ...rest.restacked, drawn: undefined };
         if (!image) return rest;
         const { blob, original, look, ...asset } = image;
         // A picture from another app keeps its original look only while it is unchanged.
@@ -105,6 +108,8 @@ export async function saveJournal(session: Session): Promise<void> {
       }),
       // Existing annotations flattened but not yet saved are flattened again when the file is re-read.
       flatGhosts: p.annots.filter(a => a.ghost && a.flat && a.importedFrom).map(a => a.importedFrom!),
+      // The same for their names, groups and the like. A page not read since the last recovery still has those from it.
+      ghostTags: { ...p.ghostTags, ...ghostTags(p.annots) },
       ghostsLoaded: false,
     }));
     const attachments = session.attachments.map(a => ({ name: a.name, asset: storeBlob(a.blob) }));

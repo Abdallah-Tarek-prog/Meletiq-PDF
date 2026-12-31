@@ -1,19 +1,29 @@
 // Talks to the background workers. Workers start on demand and stop when idle, so the memory of
 // the save and theme engines is only used while they are working.
 
-import type { BuildJob, BuildResult, Inspection, SourceInput } from '../workers/edit.worker';
+import type { BuildJob, BuildResult, Inspection, LookJob, SourceInput } from '../workers/edit.worker';
+import { posterOf } from '../features/media';
+import { canPrintToPdf } from '../features/office';
 import { boxForSave, isRichBox } from '../study/box';
 import type { ThemeJob, ThemeResult } from '../workers/theme.worker';
 import type { Analysis, Palette } from '../theme/engine';
 import type { BuildOptions, SaveAnnot, SavePage } from './model';
 import { rgbaLine } from './text-raster';
 import type { Annot, PageRef } from './model';
-import type { Session } from './session';
+import { SourceChanged, type Session, type Source } from './session';
+import { reaim } from './objects';
+import { detailsOn, type GhostTag } from './records';
+import { onlyRestacked } from './stack';
 import { openPdf, renderToCanvas, type PDFDocumentProxy, type PDFPageProxy } from './engine';
 import { annotBounds, transformAnnot } from './geometry';
 import { pageRotation, toScreen, uid, viewportFor } from './model';
+import { logError } from '../ui/dom';
+import { getSettings } from './settings';
 
 const IDLE_MS = 20000;
+
+/** The background engine itself stopped, which says nothing about the file: the same job may well work in a new one. */
+class EngineStopped extends Error { constructor(message: string) { super(message); this.name = 'EngineStopped'; } }
 
 class WorkerHost<Req extends { id: number }, Res extends { id: number; ok: boolean; error?: string }> {
   private worker: Worker | null = null;
@@ -26,7 +36,8 @@ class WorkerHost<Req extends { id: number }, Res extends { id: number; ok: boole
   private start(): Worker {
     if (this.worker) return this.worker;
     const w = new Worker(this.url, { type: 'module' });
-    w.onmessage = (e: MessageEvent<Res & { progress?: number }>) => {
+    w.onmessage = (e: MessageEvent<Res & { progress?: number; log?: string }>) => {
+      if (e.data.log) { logError(this.label, new Error(e.data.log)); return; }
       const job = this.pending.get(e.data.id);
       if (!job) return;
       if (e.data.progress !== undefined && e.data.ok === undefined) { job.progress?.(e.data.progress); return; }
@@ -42,7 +53,8 @@ class WorkerHost<Req extends { id: number }, Res extends { id: number; ok: boole
   }
 
   private fail(message: string) {
-    for (const job of this.pending.values()) job.reject(new Error(message));
+    logError(this.label, new EngineStopped(message));
+    for (const job of this.pending.values()) job.reject(new EngineStopped(message));
     this.pending.clear();
     this.stop();
   }
@@ -107,12 +119,20 @@ const fitsStandardFont = (s: string) => {
   return true;
 };
 
-async function toSaveAnnot(a: Annot): Promise<SaveAnnot | null> {
+/**
+ * Whether the words of a box may have to be saved as a picture: symbols, or Arabic mixed with English. That is
+ * enough for a box of its own, which keeps its text beside it, but not for one that becomes part of the page.
+ */
+const mayBePicture = (a: Annot) => (a.kind === 'text' || a.kind === 'callout') && !!a.text && !fitsStandardFont(a.text) && (!RTL.test(a.text) || /[A-Za-z0-9]/.test(a.text));
+
+/** flatten: the whole page is flattened, not only what was chosen for it. */
+async function toSaveAnnot(a: Annot, flatten = false): Promise<SaveAnnot | null> {
   if (a.ghost) return null; // Unedited existing annotations stay in the file untouched.
+  const { image, restacked: _was, drawn: _look, ...rest } = a;
+  if (onlyRestacked(a)) return { ...rest, original: [a.importedFrom!, ...(a.flat ? [] : a.importedReplies ?? [])] };
   if (a.kind === 'attachment' && !a.attachment?.blob) throw new Error('The pinned file could not be read. Saving was stopped to keep the original file safe.');
-  const { image, ...rest } = a;
   const out: SaveAnnot = { ...rest };
-  if (isRichBox(a)) {
+  if (isRichBox(a) || ((a.flat || flatten) && canPrintToPdf() && mayBePicture(a))) {
     const box = await boxForSave(a);
     out.rect = box.rect;
     out.contents = box.contents;
@@ -131,6 +151,8 @@ async function toSaveAnnot(a: Annot): Promise<SaveAnnot | null> {
   if (a.attachment?.blob) {
     out.attachmentBytes = await a.attachment.blob.arrayBuffer();
     out.attachment = { name: a.attachment.name, mime: a.attachment.mime, voice: a.attachment.voice, video: a.attachment.video };
+    const poster = a.media ? await posterOf(a.media, a.attachment.blob).catch(err => { console.warn('Picture of a video or lesson', err); return null; }) : null;
+    if (poster) { out.imageBytes = await poster.arrayBuffer(); out.imageType = poster.type === 'image/jpeg' ? 'jpg' : 'png'; }
   }
   // Arabic, Chinese and emoji do not fit the built-in font, so that text is saved as a sharp picture.
   const text = a.text ?? '';
@@ -141,18 +163,35 @@ async function toSaveAnnot(a: Annot): Promise<SaveAnnot | null> {
   return out;
 }
 
-export async function buildSavePages(session: Session, pages = session.pages): Promise<SavePage[]> {
+export async function buildSavePages(session: Session, pages = session.pages, flatten = false): Promise<SavePage[]> {
   const out: SavePage[] = [];
-  for (const p of pages) out.push(await toSavePage(session, p));
+  for (const p of pages) out.push(await toSavePage(session, p, flatten));
   return out;
 }
 
-async function toSavePage(session: Session, p: PageRef): Promise<SavePage> {
-  const annots: SaveAnnot[] = [];
-  for (const a of p.annots) {
-    const s = await toSaveAnnot(a);
-    if (s) annots.push(s);
+/** The page's objects as they are saved, each with what is written down about it. Its box may have grown to fit its text. */
+async function toSaveAnnots(list: Annot[], unread?: string[], flatten = false): Promise<SaveAnnot[]> {
+  const annots: SaveAnnot[] = [], detailsOf = detailsOn(list, unread);
+  for (const a of list) {
+    const s = await toSaveAnnot(a, flatten);
+    if (s) annots.push({ ...s, details: detailsOf({ ...a, rect: s.rect }) });
   }
+  return annots;
+}
+
+/** What changed about annotations the file goes on drawing itself. A page not read since unsaved work was recovered has it from there. */
+function toGhostTags(p: PageRef): GhostTag[] {
+  if (!p.ghostsLoaded) return Object.entries(p.ghostTags ?? {}).map(([ref, details]) => ({ ref, details }));
+  const detailsOf = detailsOn(p.annots);
+  return p.annots.flatMap(a => {
+    const details = a.ghost && a.importedFrom ? detailsOf(a) : undefined;
+    return details ? [{ ref: a.importedFrom!, details }] : [];
+  });
+}
+
+async function toSavePage(session: Session, p: PageRef, flat = false): Promise<SavePage> {
+  const annots = await toSaveAnnots(p.annots, p.ghostsLoaded ? undefined : Object.values(p.ghostTags ?? {}).map(t => t.id), flat);
+  for (const a of annots) if (a.media) a.angle = pageRotation(p);
   const removed = [...p.removed];
   for (const a of p.annots) if (!a.ghost && a.importedFrom) removed.push(a.importedFrom, ...(a.importedReplies ?? []));
   // Existing annotations flattened as they are: drawn into the page, and their replies removed.
@@ -161,7 +200,7 @@ async function toSavePage(session: Session, p: PageRef): Promise<SavePage> {
   return {
     source: p.source, index: p.index, view: p.view, rotate: p.rotate,
     absoluteRotate: (((p.baseRotate + p.rotate) % 360) + 360) % 360,
-    crop: p.crop, annots, removed, flatten,
+    crop: p.crop, annots, removed, flatten, tags: toGhostTags(p),
     paper: p.paper, background: p.background, openAction: p.openAction,
     hiddenText: session.ocrWords.get(p.id),
   };
@@ -170,9 +209,10 @@ async function toSavePage(session: Session, p: PageRef): Promise<SavePage> {
 /**
  * The look of existing annotations (such as pictures other apps placed as stamps), each as a small
  * one-page PDF the size of its box. Null where an annotation has no look that can be copied safely.
+ * turns: the box and angle of those to be turned back upright.
  */
-export async function annotationLooks(source: { id: string; blob: Blob; password?: string }, pageIndex: number, ids: string[]): Promise<NonNullable<BuildResult['looks']>> {
-  const r = await edit.run({ op: 'look', sources: [{ id: source.id, blob: source.blob, password: source.password }], pages: [], options: {}, look: { pageIndex, ids } });
+export async function annotationLooks(source: { id: string; blob: Blob; password?: string }, pageIndex: number, ids: string[], turns?: LookJob['turns']): Promise<NonNullable<BuildResult['looks']>> {
+  const r = await edit.run({ op: 'look', sources: [{ id: source.id, blob: source.blob, password: source.password }], pages: [], options: {}, look: { pageIndex, ids, turns } });
   return r.looks ?? { pdf: null, pages: ids.map(() => null) };
 }
 
@@ -186,7 +226,7 @@ async function loadPinnedFiles(session: Session, pages: PageRef[]) {
     const src = p.source ? session.sources.get(p.source) : null;
     for (const a of p.annots) {
       const f = a.attachment;
-      if (a.ghost || a.kind !== 'attachment' || f?.blob) continue;
+      if (a.ghost || a.kind !== 'attachment' || f?.blob || onlyRestacked(a)) continue;
       if (!f || !src || !f.fileId) throw new Error(`The pinned file "${f?.name ?? 'attachment'}" could not be read. Saving was stopped to keep the original file safe.`);
       try {
         const got = await src.pdf.getAttachmentContent(f.fileId) as unknown as { content?: Uint8Array } | Uint8Array | null;
@@ -198,64 +238,162 @@ async function loadPinnedFiles(session: Session, pages: PageRef[]) {
   }
 }
 
-/** Produces the final file as a Blob and proves it opens before anyone relies on it. */
+/** Why a document could not be saved: in plain words for the user, and the technical cause for the log. */
+export class SaveProblem extends Error {
+  constructor(readonly why: string, readonly detail: string) { super(why); this.name = 'SaveProblem'; }
+}
+
+/** Thrown when a save had to go another way and that was not wanted. */
+export class SaveDeclined extends Error {
+  constructor(readonly problem: SaveProblem) { super(problem.why); this.name = 'SaveDeclined'; }
+}
+
+/** Another way a document can still be saved: a copy with its real content, or pictures of its pages if Settings allows them. */
+export type OtherWay = 'copy' | 'pictures';
+
+function problemFrom(err: unknown): SaveProblem {
+  if (err instanceof SaveProblem) return err;
+  const text = String((err as Error)?.message ?? err);
+  const seen = /sees (\d+) pages, the viewer (\d+)/.exec(text);
+  const why = err instanceof SourceChanged || /could not be read, typically|could not be found at the time|NotReadable|NotFoundError/i.test(text) ? 'Another program changed, moved or deleted the file while it was open.'
+    : err instanceof EngineStopped ? 'The save engine stopped twice, most likely because the computer is low on memory.'
+    : seen ? `The file is damaged inside: the save engine finds ${seen[1]} pages in it, but ${seen[2]} are shown.`
+    : /encrypt|password/i.test(text) ? 'The save engine cannot open this file’s protection.'
+    : /Saving was stopped/.test(text) ? text
+    : 'The save engine could not read a part of this PDF.';
+  return new SaveProblem(why, text);
+}
+
+const COPY_NOTE = 'The normal save did not work, so the file was cleaned up first. Its text, pictures and pages are the real ones.';
+const UNSURE_NOTE = 'A check found a difference on one page of this copy. Compare it with the original before relying on it.';
+
+/**
+ * Produces the final file as a Blob and proves it opens before anyone relies on it. Pages are never turned
+ * into pictures unless Settings allows it.
+ * another: asked before a result that did not come from the normal way is used. Without it, a copy with the real content is used.
+ */
 export async function buildFile(
   session: Session,
   options: BuildOptions = {},
   pages: PageRef[] = session.pages,
   progress?: (p: number) => void,
+  another?: (problem: SaveProblem, way: OtherWay) => Promise<boolean>,
 ): Promise<{ blob: Blob; warnings: string[] }> {
   const usedIds = new Set(pages.map(p => p.source).filter(Boolean) as string[]);
-  const sources: SourceInput[] = [];
+  const used = [...usedIds].flatMap(id => session.sources.get(id) ?? []);
   let keepPassword: string | undefined;
-  for (const id of usedIds) {
-    const src = session.sources.get(id);
-    if (!src) continue;
-    // Form values live in the render engine, so ask it for a copy that includes them.
-    const blob = src.formsEdited ? new Blob([await src.pdf.saveDocument() as BlobPart], { type: 'application/pdf' }) : src.blob;
-    sources.push({ id, blob, password: src.password, pages: src.pdf.numPages });
-    if (src.password && !options.removePassword) keepPassword = src.password;
-  }
+  for (const src of used) if (src.password && !options.removePassword) keepPassword = src.password;
   const expectPassword = options.encrypt?.userPassword ?? keepPassword;
-  await loadPinnedFiles(session, pages);
   const full = withDocumentParts(session, options, pages);
-  await attachmentsAndMarks(session, full, pages);
+  const job: Making = { session, options, full, pages, keepPassword, expectPassword, progress };
 
-  let result: BuildResult;
+  let sources: SourceInput[], savePages: SavePage[];
   try {
-    const savePages = await buildSavePages(session, pages);
-    result = await edit.run({ op: 'build', sources, pages: savePages, options: full, keepPassword }, progress);
+    sources = await Promise.all(used.map(async src => ({
+      id: src.id, password: src.password, pages: src.pdf.numPages,
+      // Form values live in the render engine, so ask it for a copy that includes them.
+      blob: src.formsEdited ? new Blob([await src.pdf.saveDocument() as BlobPart], { type: 'application/pdf' }) : await session.keep(src),
+    })));
+    await loadPinnedFiles(session, pages);
+    await attachmentsAndMarks(session, full, pages);
+    savePages = await buildSavePages(session, pages, !!options.flattenAnnots);
   } catch (err) {
-    console.warn('Save engine could not use this file', err);
-    return rebuildFromPictures(session, full, pages, keepPassword, progress);
+    const problem = problemFrom(err);
+    logError(`Save failed: ${problem.why}`, err);
+    throw problem;
   }
-  const blob = result.blob!;
 
-  // Prove the result opens, has the right pages, and that pages nobody touched still look the same.
-  let trouble: string | null = null;
-  try {
-    const check = await openPdf(blob, async retry => (retry ? null : expectPassword ?? null));
-    try {
-      if (check.pdf.numPages !== pages.length && pages.length > 0) trouble = `Saved file has ${check.pdf.numPages} pages, expected ${pages.length}`;
-      else if (!(await untouchedPagesMatch(session, options, pages, check.pdf, result.suspect ? 20 : 3))) trouble = 'A page looks different after saving';
-      else await check.pdf.getPage(1);
-    } finally {
-      await check.close();
-    }
-  } catch (err) {
-    trouble = String((err as Error).message);
-  }
-  if (trouble) {
-    console.warn('Saved file failed its check:', trouble);
-    return rebuildFromPictures(session, full, pages, keepPassword, progress);
-  }
-  const notes = [...(result.warnings ?? [])];
-  for (const src of session.sources.values()) {
-    if (!usedIds.has(src.id) || src.password) continue;
+  const notes: string[] = [];
+  for (const src of used) {
+    if (src.password) continue;
     const limits = await src.pdf.getPermissions().catch(() => null);
     if (limits) { notes.push('This file had usage restrictions set by its author. The saved copy does not keep them.'); break; }
   }
-  return { blob, warnings: notes };
+
+  let problem: SaveProblem, unsure: BuildResult | null = null;
+  try {
+    const made = await makeAndCheck(job, sources, savePages);
+    if (!made.trouble) return { blob: made.result.blob!, warnings: [...(made.result.warnings ?? []), ...notes] };
+    problem = made.trouble;
+    if (made.opens) unsure = made.result;
+  } catch (err) { problem = problemFrom(err); }
+  logError(`The normal save did not work: ${problem.why}`, new Error(problem.detail));
+  console.warn('The normal save did not work:', problem.why, problem.detail);
+
+  // The page engine shows the file, so it can also write a clean copy of it with its real content, which the save engine then uses.
+  let clean: BuildResult | null = null;
+  try {
+    const cleaned = await cleanCopies(sources, savePages);
+    const made = await makeAndCheck(job, cleaned.sources, cleaned.pages);
+    if (made.trouble) throw made.trouble;
+    clean = made.result;
+  } catch (err) {
+    logError('The clean copy did not work either', err);
+    console.warn('The clean copy did not work either:', err);
+  }
+  const copy = clean ?? unsure;
+  if (copy) {
+    if (another && !(await another(problem, 'copy'))) throw new SaveDeclined(problem);
+    return { blob: copy.blob!, warnings: [clean ? COPY_NOTE : UNSURE_NOTE, ...(copy.warnings ?? []), ...notes] };
+  }
+  if (getSettings().pictureSave) {
+    if (another && !(await another(problem, 'pictures'))) throw new SaveDeclined(problem);
+    return rebuildFromPictures(session, full, pages, keepPassword, progress);
+  }
+  throw problem;
+}
+
+interface Making { session: Session; options: BuildOptions; full: BuildOptions; pages: PageRef[]; keepPassword?: string; expectPassword?: string; progress?: (p: number) => void }
+
+/** Makes the file, opens it again and compares it with what the viewer shows. */
+async function makeAndCheck({ session, options, full, pages, keepPassword, expectPassword, progress }: Making, sources: SourceInput[], savePages: SavePage[]): Promise<{ result: BuildResult; trouble: SaveProblem | null; opens: boolean }> {
+  const make = () => edit.run({ op: 'build', sources, pages: savePages, options: full, keepPassword }, progress);
+  // A new engine starts by itself after one has stopped.
+  const result = await make().catch(err => { if (err instanceof EngineStopped) return make(); throw err; });
+  let check: Awaited<ReturnType<typeof openPdf>>;
+  try { check = await openPdf(result.blob!, async retry => (retry ? null : expectPassword ?? null)); }
+  catch (err) { return { result, opens: false, trouble: new SaveProblem('The new file could not be opened again when it was checked.', String((err as Error).message)) }; }
+  try {
+    if (check.pdf.numPages !== pages.length && pages.length > 0) {
+      return { result, opens: false, trouble: new SaveProblem(`The new file came out with ${check.pdf.numPages} pages instead of ${pages.length}.`, 'page count') };
+    }
+    const at = await differentPage(session, options, pages, check.pdf, result.suspect ? 20 : 4);
+    if (at >= 0) return { result, opens: true, trouble: new SaveProblem(`Page ${at + 1} would look different in the saved file.`, `look check, page ${at + 1}`) };
+    await check.pdf.getPage(1);
+    return { result, trouble: null, opens: true };
+  } finally { await check.close(); }
+}
+
+/** The same documents written anew by the page engine, and the pages to save pointed at the annotations' new ids. */
+async function cleanCopies(sources: SourceInput[], savePages: SavePage[]): Promise<{ sources: SourceInput[]; pages: SavePage[] }> {
+  const ids = new Map<string, Map<string, string>>();
+  const cleaned = await Promise.all(sources.map(async src => {
+    const old = await openPdf(src.blob, async retry => (retry ? null : src.password ?? null));
+    let fresh: typeof old | null = null;
+    try {
+      const bytes = await old.pdf.extractPages([{ document: null }] as never);
+      if (!bytes) throw new Error('The page engine could not write a clean copy.');
+      const blob = new Blob([bytes as BlobPart], { type: 'application/pdf' });
+      fresh = await openPdf(blob, async retry => (retry ? null : src.password ?? null));
+      if (fresh.pdf.numPages !== old.pdf.numPages) throw new Error('The clean copy has another number of pages.');
+      const map = new Map<string, string>();
+      for (const p of savePages) {
+        if (p.source !== src.id || !(p.removed.length || p.flatten?.length || p.tags?.length || p.annots.some(a => a.original))) continue;
+        const [was, now] = await Promise.all([old, fresh].map(async f => (await f.pdf.getPage(p.index + 1)).getAnnotations()));
+        if (was.length !== now.length || was.some((a, i) => a.subtype !== now[i].subtype)) throw new Error('The annotations of the clean copy could not be matched.');
+        was.forEach((a, i) => map.set(a.id, now[i].id));
+      }
+      ids.set(src.id, map);
+      return { ...src, blob, password: fresh.password, pages: fresh.pdf.numPages };
+    } finally { await fresh?.close(); await old.close(); }
+  }));
+  const pages = savePages.map(p => {
+    const map = p.source ? ids.get(p.source) : undefined;
+    if (!map) return p;
+    const to = (id: string) => { const now = map.get(id); if (!now) throw new Error(`Annotation ${id} is not in the clean copy.`); return now; };
+    return { ...p, removed: p.removed.map(to), flatten: p.flatten?.map(to), tags: p.tags?.map(t => ({ ...t, ref: to(t.ref) })), annots: p.annots.map(a => (a.original ? { ...a, original: a.original.map(to) } : a)) };
+  });
+  return { sources: cleaned, pages };
 }
 
 function withDocumentParts(session: Session, options: BuildOptions, pages: PageRef[]): BuildOptions {
@@ -277,74 +415,78 @@ async function attachmentsAndMarks(session: Session, full: BuildOptions, pages: 
 const SAMPLE_SIZE = 420;
 const SAMPLE_LIMIT_MS = 4000;
 
+/** A page drawn small, without anything placed on it. Null when it takes too long. */
 async function sampleOf(page: PDFPageProxy, ref: PageRef, k: number): Promise<{ data: Uint8ClampedArray; w: number; h: number } | null> {
   const canvas = document.createElement('canvas');
   const vp = viewportFor(ref, k);
   canvas.width = Math.max(1, Math.round(vp.width));
   canvas.height = Math.max(1, Math.round(vp.height));
-  const task = renderToCanvas(page, ref, canvas, k);
-  const timer = new Promise<'late'>(res => setTimeout(() => res('late'), SAMPLE_LIMIT_MS));
-  const done = await Promise.race([task.promise.then(() => 'ok' as const), timer]);
-  if (done === 'late') { task.cancel(); canvas.width = 0; return null; }
+  const task = renderToCanvas(page, ref, canvas, k, undefined, undefined, 'content');
+  let timer = 0;
+  const late = new Promise<'late'>(res => { timer = window.setTimeout(() => res('late'), SAMPLE_LIMIT_MS); });
+  const done = await Promise.race([task.promise.then(() => 'ok' as const), late]);
+  clearTimeout(timer);
+  if (done === 'late') { task.cancel(); task.promise.catch(() => {}); canvas.width = 0; return null; }
   const out = { data: canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data, w: canvas.width, h: canvas.height };
   canvas.width = 0;
   return out;
 }
 
-/**
- * Compares a sample of saved pages with what the viewer showed. Areas with new edits are left out,
- * since those are meant to change. Any doubt about the check itself counts as a pass.
- */
-async function untouchedPagesMatch(session: Session, options: BuildOptions, pages: PageRef[], saved: PDFDocumentProxy, limit: number): Promise<boolean> {
-  if (options.compress || options.flattenAnnots || options.flattenForms) return true;
-  let compared = 0;
-  for (let i = 0; i < pages.length && compared < limit; i++) {
-    const p = pages[i];
-    if (!p.source || p.removed.length || session.ocrWords.has(p.id)) continue;
-    const own = p.annots.filter(a => !a.ghost);
-    if (own.some(a => a.importedFrom)) continue;
-    const src = session.sources.get(p.source);
-    if (!src || src.formsEdited) continue;
-    try {
-      // This also loads the page's real size, which may differ from the first page's.
-      const before = await session.pdfPage(p);
-      if (!before) continue;
-      const after = await saved.getPage(i + 1);
-      const box = p.crop ?? p.view;
-      const k = SAMPLE_SIZE / Math.max(box[2] - box[0], box[3] - box[1], 1);
-      const vp = viewportFor(p, k);
-      const masks = own.map(a => {
-        const b = annotBounds(a);
-        const q0 = toScreen(vp, b[0], b[1]), q1 = toScreen(vp, b[2], b[3]);
-        return [Math.min(q0[0], q1[0]) - 3, Math.min(q0[1], q1[1]) - 3, Math.max(q0[0], q1[0]) + 3, Math.max(q0[1], q1[1]) + 3];
-      });
-      const refAfter = { ...p, view: [...after.view] as PageRef['view'], baseRotate: after.rotate, rotate: 0, crop: null };
-      const a = await sampleOf(before, p, k), b = await sampleOf(after, refAfter, k);
-      compared++;
-      if (!a || !b) continue;
-      if (a.w !== b.w || a.h !== b.h) return false;
-      let changed = 0, counted = 0;
-      for (let y = 0; y < a.h; y++) {
-        for (let x = 0; x < a.w; x++) {
-          if (masks.some(m => x >= m[0] && x <= m[2] && y >= m[1] && y <= m[3])) continue;
-          counted++;
-          const j = (y * a.w + x) * 4;
-          if (Math.abs(a.data[j] - b.data[j]) + Math.abs(a.data[j + 1] - b.data[j + 1]) + Math.abs(a.data[j + 2] - b.data[j + 2]) > 60) changed++;
-        }
-      }
-      if (counted > 200 && changed / counted > 0.015) return false;
-    } catch (err) {
-      console.warn('Page comparison skipped', err);
-    }
+type Sample = NonNullable<Awaited<ReturnType<typeof sampleOf>>>;
+function alike(a: Sample, b: Sample): boolean {
+  if (a.w !== b.w || a.h !== b.h) return false;
+  let changed = 0;
+  for (let j = 0; j < a.data.length; j += 4) {
+    if (Math.abs(a.data[j] - b.data[j]) + Math.abs(a.data[j + 1] - b.data[j + 1]) + Math.abs(a.data[j + 2] - b.data[j + 2]) > 60) changed++;
   }
-  return true;
+  return changed / (a.w * a.h) <= 0.015;
 }
 
-const REBUILD_NOTE = 'This PDF has internal damage the save engine cannot safely read. Its pages were saved as sharp pictures with the text kept searchable where it could be read. Links, form fields and bookmarks from the original are not kept.';
+/**
+ * Compares a few saved pages with the original's, and returns the first that differs, or -1. Only what is part of
+ * the page itself is compared: what was added on top is meant to change, and its edges are never exactly known.
+ * Any doubt about the check itself counts as a pass.
+ */
+async function differentPage(session: Session, options: BuildOptions, pages: PageRef[], saved: PDFDocumentProxy, limit: number): Promise<number> {
+  // Smart Compress promises pages that look the same, so they are compared as well.
+  if ((options.compress && !('smart' in options.compress)) || options.flattenAnnots || options.flattenForms) return -1;
+  const fit = pages.flatMap((p, i) => (p.source && !p.annots.some(a => a.flat || a.burn) ? [i] : []));
+  if (!fit.length) return -1;
+  // Edited pages carry the most risk, and the ends and the middle show whether the file as a whole is sound.
+  const edited = fit.filter(i => pages[i].annots.some(a => !a.ghost) || pages[i].removed.length || pages[i].crop || pages[i].rotate);
+  const spread = [fit[0], fit[fit.length >> 1], fit[fit.length - 1], ...fit];
+  const chosen = [...new Set([...edited.slice(0, 2), ...spread])].slice(0, limit);
+  const originals = new Map<Source, Promise<Awaited<ReturnType<typeof openPdf>> | null>>();
+  try {
+    for (const i of chosen) {
+      const p = pages[i], src = session.sources.get(p.source!);
+      if (!src) continue;
+      try {
+        // This also loads the page's real size, which may differ from the first page's.
+        const [before, after] = await Promise.all([session.pdfPage(p), saved.getPage(i + 1)]);
+        if (!before) continue;
+        const box = p.crop ?? p.view, k = SAMPLE_SIZE / Math.max(box[2] - box[0], box[3] - box[1], 1);
+        const refAfter = { ...p, view: [...after.view] as PageRef['view'], baseRotate: after.rotate, rotate: 0, crop: null };
+        const [a, b] = await Promise.all([sampleOf(before, p, k), sampleOf(after, refAfter, k)]);
+        if (!a || !b || alike(a, b)) continue;
+        // A page open for hours can itself be drawn wrong, so a freshly opened original decides.
+        let opened = originals.get(src);
+        if (!opened) { opened = session.keep(src).then(blob => openPdf(blob, async retry => (retry ? null : src.password ?? null))).catch(() => null); originals.set(src, opened); }
+        const again = await (await opened)?.pdf.getPage(p.index + 1), fresh = again && await sampleOf(again, p, k);
+        if (fresh && !alike(fresh, b)) return i;
+      } catch (err) {
+        console.warn('Page comparison skipped', err);
+      }
+    }
+    return -1;
+  } finally { for (const o of originals.values()) void o.then(x => x?.close()); }
+}
+
+const PICTURES_NOTE = 'Saved as pictures, as allowed in Settings. This file is much bigger, and the original’s real text, links, form fields and bookmarks are not in it.';
 
 /**
- * The fallback when a file cannot be saved normally. The viewing engine already draws it, so each page
- * is drawn to a picture with its words laid invisibly on top. It always looks right, and it stays searchable.
+ * The last resort, only when it is turned on in Settings. Each page is drawn to a picture with its words laid
+ * invisibly on top. It looks right, but the file grows many times over and the original's real content is gone.
  */
 async function rebuildFromPictures(session: Session, options: BuildOptions, pages: PageRef[], keepPassword: string | undefined, progress?: (p: number) => void): Promise<{ blob: Blob; warnings: string[] }> {
   const rebuilt: SavePage[] = [];
@@ -372,11 +514,10 @@ async function rebuildFromPictures(session: Session, options: BuildOptions, page
       const jpg = await new Promise<Blob>((res, rej) => canvas.toBlob(b => (b ? res(b) : rej(new Error('Could not create the page picture'))), 'image/jpeg', 0.92));
       annots.push({ id: uid(), kind: 'image', rect: [0, 0, W, H], color: '#000000', opacity: 1, width: 0, burn: true, imageBytes: await jpg.arrayBuffer(), imageType: 'jpg' });
     } finally { canvas.width = 0; }
-    for (const a of p.annots) {
-      if (a.ghost) continue; // Already part of the picture.
-      const s = await toSaveAnnot(transformAnnot(a, flip, pageRotation(p)));
-      if (s) annots.push(s);
-    }
+    // Existing annotations are already part of the picture.
+    const own = p.annots.filter(a => !a.ghost), turned = own.map(a => transformAnnot(a, flip, pageRotation(p)));
+    const was = new Map(own.map(a => [a.id, a])), now = new Map(turned.map(a => [a.id, a]));
+    annots.push(...await toSaveAnnots(turned.map(a => reaim(a, was, now, flip))));
     const hiddenText: NonNullable<SavePage['hiddenText']> = [];
     try {
       const content = await pdfPage.getTextContent();
@@ -390,6 +531,6 @@ async function rebuildFromPictures(session: Session, options: BuildOptions, page
   }
   const options2: BuildOptions = { ...options, dropDocLevel: false };
   const result = await edit.run({ op: 'build', sources: [], pages: rebuilt, options: options2, keepPassword }, f => progress?.(0.7 + f * 0.3));
-  const notes = [REBUILD_NOTE, ...(result.warnings ?? [])];
+  const notes = [PICTURES_NOTE, ...(result.warnings ?? [])];
   return { blob: result.blob!, warnings: notes };
 }

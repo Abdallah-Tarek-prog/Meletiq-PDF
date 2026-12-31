@@ -1,4 +1,4 @@
-// Opens a 150 MB PDF in the real PDFy.exe and measures real memory. The file is removed afterwards.
+// Opens a 150 MB PDF in the real Meletiq PDF.exe and measures real memory. The file is removed afterwards.
 import { execSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, mkdirSync, openSync, rmSync, statSync, writeSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const exe = join(root, 'app', 'PDFy.exe');
+const exe = join(root, 'app', 'Meletiq PDF.exe');
 const PORT = 9337;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const dir = join(root, 'tests', 'output');

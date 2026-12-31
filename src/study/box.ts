@@ -4,23 +4,40 @@
 // a sharp picture is saved instead, so an edit is never lost.
 
 import { visibleLines } from '../core/geometry';
+import { moveMarks } from '../core/marks';
 import { FONT_CSS, type Annot } from '../core/model';
 import { canPrintToPdf, printToPdf } from '../features/office';
 import { fontCss, fontFaceCss } from './fonts';
-import { markdownToHtml, renderMarkdownInto, withMarker } from './markdown';
+import { markdownLetters, markdownToHtml, renderMarkdownInto, withMarker } from './markdown';
 import { texToSvg } from './math';
 import { RICH_CSS, ensureRichCss, themeById, themeVars } from './mdthemes';
+import { dressWords } from './words';
 
 export const isRichBox = (a: Annot): boolean =>
-  a.kind === 'math' || !!a.markdown || ((a.kind === 'text' || a.kind === 'callout') && !!a.fontName);
+  a.kind === 'math' || !!a.markdown || ((a.kind === 'text' || a.kind === 'callout') && (!!a.fontName || !!a.marks?.length));
+
+/** The marks of a box whose text becomes this, still on the same words. */
+export const marksFor = (a: Annot, text: string): Pick<Annot, 'marks'> => {
+  if (!a.marks) return {};
+  return { marks: a.markdown ? moveMarks(a.marks, markdownLetters(a.text ?? ''), markdownLetters(text)) : moveMarks(a.marks, a.text ?? '', text) };
+};
 
 const esc = (t: string) => t.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 const hex = (c: string | undefined, fallback: string) => (/^#[0-9a-f]{3,8}$/i.test(c ?? '') ? c! : fallback);
 
 const textStyle = (a: Annot) =>
-  `font-size:${Math.min(400, Math.max(1, Number(a.fontSize) || 12))}px;color:${hex(a.textColor ?? a.color, '#111111')};font-weight:${a.bold ? 700 : 400};font-style:${a.italic ? 'italic' : 'normal'};font-family:${a.fontName ? fontCss(a.fontName) : FONT_CSS[a.font ?? 'helvetica'] ?? FONT_CSS.helvetica}`;
+  `font-size:${Math.min(400, Math.max(1, Number(a.fontSize) || 12))}px;color:${hex(a.textColor ?? a.color, '#111111')};font-weight:${a.bold ? 700 : 400};font-style:${a.italic ? 'italic' : 'normal'};text-align:${a.align ?? 'start'};font-family:${a.fontName ? fontCss(a.fontName) : FONT_CSS[a.font ?? 'helvetica'] ?? FONT_CSS.helvetica}`;
 
 async function innerHtml(a: Annot): Promise<string> {
+  const html = await plainHtml(a);
+  if (!a.marks?.length) return html;
+  const host = document.createElement('div');
+  host.innerHTML = html;
+  dressWords(host, a.marks);
+  return host.innerHTML;
+}
+
+async function plainHtml(a: Annot): Promise<string> {
   if (a.kind === 'math') {
     const svg = a.mathSvg ?? (await texToSvg(a.latex ?? '', a.mathDisplay !== false)).svg;
     return `<div class="math-box" style="color:${hex(a.color, '#111111')}">${svg}</div>`;
@@ -92,14 +109,14 @@ const MEMO_LIMIT = 48;
 
 function contentsFor(a: Annot, rect: Annot['rect']): string {
   // The box as drawn, before any page turning, so it reopens the same way up.
-  const place = { r: rect.map(n => Math.round(n * 100) / 100), ang: a.angle ?? 0 };
+  const place = { r: rect.map(n => Math.round(n * 100) / 100), ang: a.angle ?? 0, ...(a.marks?.length ? { mk: a.marks } : {}) };
   if (a.kind === 'math') return withMarker(`$$${a.latex ?? ''}$$`, { math: 1, display: a.mathDisplay !== false ? 1 : 0, size: a.fontSize ?? 16, ...place });
   if (a.markdown) {
     const theme = themeById(a.mdTheme);
     // Your own theme travels with the file, so the note looks the same on another computer.
     return withMarker(a.text ?? '', { md: 1, theme: theme.id, size: a.fontSize ?? 12, ...place, ...(theme.builtIn ? {} : { td: theme }) });
   }
-  return withMarker(a.text ?? '', { font: a.fontName ?? '', b: a.bold ? 1 : 0, i: a.italic ? 1 : 0, ...place });
+  return withMarker(a.text ?? '', { font: a.fontName ?? '', ...(a.fontName ? {} : { f: a.font ?? 'helvetica' }), b: a.bold ? 1 : 0, i: a.italic ? 1 : 0, ...place });
 }
 
 export async function boxForSave(a: Annot): Promise<SavedBox> {

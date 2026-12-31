@@ -32,6 +32,8 @@ await test('list_documents reports both documents, front tab and dirty state', a
   ok(documents.length === 2, 'two documents');
   ok(documents.find(d => d.id === other.id).in_front, 'foreground');
   ok(documents.find(d => d.id === s.id).page_count === s.pages.length, 'page count');
+  ok(documents.find(d => d.id === other.id).current_page === 1, 'page on screen');
+  ok(documents.every(d => Array.isArray(d.pages_read)), 'pages read');
 });
 await test('read_page reads the source text and leaves history untouched', async () => {
   const before = s.undoLabel, p = await read(s);
@@ -49,12 +51,21 @@ await test('add_note marks Markdown, updates UI and undoes in one step on a back
   s.undo(); ok(s.pages[0].annots.length === before, 'one undo');
   s.redo(); ok(s.pages[0].annots.some(a => a.id === note.id), 'redo');
   app.activate(s);
-  await until(() => document.querySelector('.agent-badge'));
+  await until(() => document.querySelector(`.annot[data-id="${note.id}"]`));
+  ok(note.kind === 'text' && !document.querySelector(`.annot[data-id="${note.id}"] .agent-badge`), 'no badge on a Markdown note');
+});
+await test('Plain text from the connector shows no badge on the page', async () => {
+  const result = await call('add_note', args(s, { text: 'A short definition', rect: [36, 220, 300, 248] }));
+  const selector = `.annot[data-id="${result.annotation_id}"]`;
+  await until(() => document.querySelector(selector));
+  ok(!document.querySelector(`${selector} .agent-badge`), 'no badge on plain text');
+  s.undo();
 });
 await test('add_note chooses a free spot; sticky notes carry the full explanation', async () => {
   const r = await call('add_note', args(s, { text: 'Sticky explanation', style: 'sticky' }));
   const a = s.pages[0].annots.find(a => a.id === r.annotation_id);
   ok(a.kind === 'note' && a.contents === 'Sticky explanation', 'sticky note');
+  await until(() => document.querySelector(`.annot[data-id="${a.id}"] .agent-badge`));
   const again = await call('add_note', args(s, { text: 'Second sticky', style: 'sticky' }));
   ok(JSON.stringify(again.rect) !== JSON.stringify(r.rect), 'different free positions');
 });
@@ -132,6 +143,10 @@ await test('open_document uses a supplied handle and reopened marks remain visib
   const current = app.session;
   ok(current.name === 'agent-saved.pdf', 'opened document');
   await until(() => document.querySelector('.agent-badge'));
+  const note = current.pages[0].annots.find(a => a.kind === 'text' && a.author === 'Agent: Connector test');
+  ok(note, 'reopened text note keeps its author');
+  await until(() => document.querySelector(`.annot[data-id="${note.id}"]`));
+  ok(!document.querySelector(`.annot[data-id="${note.id}"] .agent-badge`), 'no badge on a reopened text note');
   ok((await read(current)).annotations.some(a => a.author === 'Agent: Connector test'), 'reopened note author');
   ok((await read(current)).file_buttons.some(a => a.label.includes('Agent: Connector test')), 'reopened button mark');
 });

@@ -1,4 +1,5 @@
 import { rememberSaved } from './features/scripts';
+import { tellGraphics } from './ui/graphics';
 import { App } from './app';
 import { installAgentConnector } from './features/agents';
 import * as jobs from './core/jobs';
@@ -22,7 +23,7 @@ import * as sign from './features/sign';
 import * as docmodel from './features/docmodel';
 import * as docxEditor from './features/docx-editor';
 import { unzipSync, strFromU8 } from 'fflate';
-import { logError, reportError, toast } from './ui/dom';
+import { logConsole, logError, reportError, toast } from './ui/dom';
 import { applyUiTheme, currentUiTheme } from './ui/themes';
 import { onFontMessage, restoreAddedFonts, installedFonts, addFontFiles } from './study/fonts';
 import { ensureRichCss } from './study/mdthemes';
@@ -33,13 +34,14 @@ import { makePaperPdf } from './ui/createdoc';
 import { GUIDE_VERSION } from './ui/guide';
 import { onUpdateMessage } from './features/updates';
 import { getSettings, saveSettings } from './core/settings';
+import { askNaturalState, onVoiceMessage } from './speech/natural';
 import { readWorkspace } from './features/workspace';
 import { erasePath } from './core/ink';
 
+logConsole();
 // Last line of defence. An unexpected error shows a message and the app carries on.
 window.addEventListener('error', e => {
   if (e.message?.includes('ResizeObserver')) return;
-  console.error('Uncaught', e.error ?? e.message);
   logError(`Uncaught (${e.filename?.split('/').pop() ?? '?'}:${e.lineno})`, e.error ?? new Error(e.message));
   toast(`Something went wrong, but your work is safe: ${e.message}`, 'error');
 });
@@ -48,6 +50,13 @@ window.addEventListener('unhandledrejection', e => {
   if (reason?.name === 'RenderingCancelledException' || reason?.name === 'AbortError') return;
   reportError('A background task', reason);
 });
+// A picture, script or style of the app itself that could not be loaded. Such errors do not bubble.
+window.addEventListener('error', e => {
+  const el = e.target as (HTMLElement & { src?: string; href?: string }) | null;
+  if (!(el instanceof HTMLElement)) return;
+  const from = el.src || el.href || '';
+  logError('Could not load', new Error(`${el.tagName.toLowerCase()} ${from.startsWith('data:') || from.startsWith('blob:') ? from.slice(0, 5) : from.split('/').pop()}`));
+}, true);
 
 // The interface theme goes on before anything is drawn, so there is no flash of the wrong colours.
 applyUiTheme(currentUiTheme());
@@ -67,6 +76,7 @@ window.chrome?.webview?.addEventListener('message', e => {
   onPageMessage(e.data as Parameters<typeof onPageMessage>[0]);
   onLocationMessage(e.data, e.additionalObjects);
   onUpdateMessage(e.data);
+  onVoiceMessage(e.data);
   const type = (e.data as { type?: string } | null)?.type;
   // Only "Open with" hands over a file to open; a located file's fresh handle goes to whoever asked.
   const handle = type === 'open' ? e.additionalObjects?.[0] as FileSystemFileHandle | undefined : undefined;
@@ -81,10 +91,12 @@ window.chrome?.webview?.addEventListener('message', e => {
   }
 });
 window.chrome?.webview?.postMessage({ type: 'ready' });
+tellGraphics();
+askNaturalState();
 
 // Used by the automated tests.
 if (location.hostname === 'localhost' || new URLSearchParams(location.search).has('test')) {
   Object.assign(window, { __agentConnector: agentConnector, __fileLocations: { onLocationMessage, installNativePickers, rememberLocation } });
-  Object.assign(window, { __appUpdates: { onUpdateMessage }, __ownerBatch: { getSettings, saveSettings, readWorkspace, erasePath } });
+  Object.assign(window, { __naturalVoice: { onVoiceMessage }, __appUpdates: { onUpdateMessage }, __ownerBatch: { getSettings, saveSettings, readWorkspace, erasePath } });
   Object.assign(window, { __pdfy: app, __api: { ...jobs, ...engine, ...recovery, ...images, ...decor, ...convert, ...compare, ...xfdf, ...search, ...decoders, ...detect, ...batch, ...ocr, ...office, ...sign, ...docmodel, ...docxEditor, ...study, ...library, makePaperPdf, rememberSaved, GUIDE_VERSION, installedFonts, addFontFiles, applyUiTheme, unzipSync, strFromU8, Session } });
 }

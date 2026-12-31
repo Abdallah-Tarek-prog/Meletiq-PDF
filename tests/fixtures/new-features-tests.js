@@ -551,14 +551,17 @@ await test('Keyboard: arrows work from the toolbar, Left and Right turn pages, S
   top = sc.scrollTop;
   await press(' '); await wait(700);
   ok(sc.scrollTop - top > sc.clientHeight * 0.6, `Space scrolled a screen (${Math.round(sc.scrollTop - top)} px)`);
-  // Ctrl+G jumps to the page number box; a jump is remembered for Alt+Left.
+  // Ctrl+G jumps to the page number box. Alt+Left goes back to a page that was read; the five seconds of
+  // reading are tested in visits-unit.mjs, so here the pages are only marked as read.
   app.viewer.goTo(1); await wait(100);
+  s.visits.read(s.pages[1].id, 0);
   await press('g', 2);
   ok(document.activeElement?.getAttribute('aria-label') === 'Page number', 'Ctrl+G puts the keyboard in the page number box');
   document.activeElement.value = '9';
   document.activeElement.dispatchEvent(new Event('change'));
   await wait(150);
   ok(app.viewer.current === 8, `went to page ${app.viewer.current + 1}`);
+  s.visits.read(s.pages[8].id, 0);
   await press('ArrowLeft', 1); await wait(150);
   ok(app.viewer.current === 1, `Alt+Left came back to page ${app.viewer.current + 1}`);
   await press('ArrowRight', 1); await wait(150);

@@ -236,6 +236,7 @@ internal sealed partial class MainForm
             {
                 type = "win-state",
                 maximized = WindowState == FormWindowState.Maximized,
+                minimized = WindowState == FormWindowState.Minimized,
                 focused = _windowFocused,
             }));
         }

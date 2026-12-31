@@ -1,10 +1,15 @@
 // Things already inside the PDF: form fields, links and existing annotations.
 
-import { openPdf, type PDFPageProxy } from '../core/engine';
-import { annotationLooks } from '../core/jobs';
+import type { PDFPageProxy } from '../core/engine';
 import { curveFromSamples } from '../core/geometry';
-import { pointsBounds, toScreen, uid, type Annot, type Kind, type PageRef } from '../core/model';
+import { cleanMarks } from '../core/marks';
+import { clampRect, FONT_CSS, pointsBounds, toScreen, uid, type Annot, type Kind, type PageRef, type Tip } from '../core/model';
+import { LESSON_FILE } from '../core/lesson';
+import { distinct, reaim } from '../core/objects';
+import { applyRecord, flagsWith, HIDDEN, LOCKED, recordFor, TAG_KEYS } from '../core/records';
 import type { Session } from '../core/session';
+import { onlyRestacked } from '../core/stack';
+import { lacksLook, picturesOf, readLooks } from '../features/looks';
 import { readMarker } from '../study/markdown';
 import { allThemes, customThemes, saveCustomThemes, type MdTheme } from '../study/mdthemes';
 import { h } from '../ui/dom';
@@ -23,6 +28,9 @@ const KIND_OF: Record<string, Kind> = {
   Ink: 'ink', Square: 'rect', Circle: 'ellipse', Line: 'line', Polygon: 'polygon', PolyLine: 'polyline',
   FreeText: 'text', Text: 'note', Stamp: 'stamp', FileAttachment: 'attachment',
 };
+
+/** PDF's arrowheads that are not the usual filled one. */
+const TIP_OF: Record<string, Tip | undefined> = { OpenArrow: 'arrow', ROpenArrow: 'crow', Butt: 'bar', Circle: 'dot', Diamond: 'diamond' };
 
 /** A theme saved inside a file, added here if this PC does not have it yet. Values are checked when drawn. */
 function adoptTheme(raw: unknown) {
@@ -44,8 +52,11 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
     if (a.importedFrom) represented.add(a.importedFrom);
     for (const id of a.importedReplies ?? []) represented.add(id);
   }
-  const added: Annot[] = [];
-  const foreign: Annot[] = [];
+  const records = page.source ? session.sources.get(page.source)?.records : undefined;
+  let added: Annot[] = [];
+  let foreign: Annot[] = [];
+  /** Turned pictures another app has changed since come back upright, so these are the boxes their arrows were aimed at. */
+  const turned = new Map<string, Annot>();
   // Replies and review states are attached to their parent, not shown as separate comments.
   const threads = new Map<string, any[]>();
   for (const d of list) if (d.inReplyTo) (threads.get(d.inReplyTo) ?? threads.set(d.inReplyTo, []).get(d.inReplyTo)!).push(d);
@@ -53,9 +64,10 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
     if (d.inReplyTo || represented.has(d.id)) continue;
     const kind = KIND_OF[d.subtype];
     if (!kind || !d.rect || !d.id) continue;
+    const box = clampRect(d.rect);
     const a: Annot = {
       id: uid(), kind, ghost: true, importedFrom: d.id,
-      rect: [Math.min(d.rect[0], d.rect[2]), Math.min(d.rect[1], d.rect[3]), Math.max(d.rect[0], d.rect[2]), Math.max(d.rect[1], d.rect[3])],
+      rect: box,
       color: toHex(d.color, '#000000'),
       opacity: d.opacity ?? 1,
       width: d.borderStyle?.width ?? 1,
@@ -105,12 +117,14 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
         a.mdTheme = String(marked.data.theme ?? '');
         adoptTheme(marked.data.td);
         a.fontSize = Number(marked.data.size) || 12;
-      } else if (marked.data.font) {
+      } else if (marked.data.font || marked.data.mk) {
         a.text = marked.text;
-        a.fontName = String(marked.data.font);
+        if (marked.data.font) a.fontName = String(marked.data.font);
+        else if (Object.hasOwn(FONT_CSS, String(marked.data.f))) a.font = marked.data.f as Annot['font'];
         a.bold = !!marked.data.b;
         a.italic = !!marked.data.i;
       }
+      if (a.kind === 'text') a.marks = cleanMarks(marked.data.mk);
     }
     if (kind === 'attachment') {
       const name = d.file?.filename ?? 'attachment';
@@ -121,6 +135,9 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
         name, fileId: d.fileId, voice: d.name === 'Speaker' || !!audio, video: video || undefined,
         mime: video ? (/\.webm$/i.test(name) ? 'video/webm' : /\.mov$/i.test(name) ? 'video/quicktime' : 'video/mp4') : audio ? `audio/${audio[1].toLowerCase().replace('mp3', 'mpeg').replace('m4a', 'mp4').replace('oga', 'ogg').replace('opus', 'ogg')}` : '',
       };
+      // A pin is a small icon. A lesson, or a video given room, shows in its place even without our own list.
+      if (LESSON_FILE.test(name)) a.media = { kind: 'lesson' };
+      else if (/\.(mp4|m4v|mov|mkv|webm)$/i.test(name) && box[2] - box[0] >= 80 && box[3] - box[1] >= 45) a.media = { kind: 'video' };
     }
     if (a.pts && kind !== 'text') {
       const b = pointsBounds(a.pts);
@@ -132,6 +149,8 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
       if (start || end) {
         if (kind === 'line') a.kind = 'arrow';
         a.heads = start && end ? 'both' : start ? 'start' : 'end';
+        const tips = { start: TIP_OF[d.lineEndings[0]], end: TIP_OF[d.lineEndings[1]] };
+        if (tips.start || tips.end) a.tips = tips;
       }
     }
     if (d.borderStyle?.style === 2 && ['line', 'arrow', 'polyline', 'rect', 'ellipse', 'polygon'].includes(a.kind)) a.dash = Number(d.borderStyle.dashArray?.[0]) < 0.1 ? 'dot' : 'dash';
@@ -144,14 +163,37 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
         a.bend = curve.bend;
       } else if (curve) { a.pts = curve.points; a.smooth = true; }
     }
-    // Flattened before the app closed unexpectedly, and recovered since.
+    const entry = recordFor(records, d.id, d.subtype, box, d.modificationDate);
+    if (entry) {
+      applyRecord(a, entry, d.modificationDate);
+      if (kind === 'stamp' && !marked && !a.angle && entry.full?.angle) turned.set(a.id, { ...a, rect: entry.full.rect!, angle: entry.full.angle });
+    }
+    if (a.media?.kind === 'video' && a.attachment) Object.assign(a.attachment, { video: true, voice: false, mime: /\.webm$/i.test(a.attachment.name) ? 'video/webm' : 'video/mp4' });
+    const flags: number = d.annotationFlags ?? 0;
+    if (flags !== flagsWith(undefined, {})) a.flags = flags;
+    if (flags & HIDDEN) a.hidden = true;
+    if (flags & LOCKED) a.locked = true;
+    // Flattened, named, grouped or hidden before the app closed unexpectedly, and recovered since.
     if (page.flatGhosts?.includes(d.id)) a.flat = true;
+    const tags = page.ghostTags?.[d.id];
+    if (tags) {
+      a.id = tags.id;
+      for (const k of TAG_KEYS) Object.assign(a, { [k]: tags[k] });
+    }
     // Pictures other apps placed as stamps (and stamps from earlier saves) are given their own
     // look before they can be chosen, so moving one never turns it into a plain "Stamp" box.
     if (kind === 'stamp' && !marked) { foreign.push(a); continue; }
     added.push(a);
   }
   delete page.flatGhosts;
+  delete page.ghostTags;
+  if (records) {
+    // The same page may be in the document twice, and ids must not be.
+    const upright = new Map(foreign.map(a => [a.id, a]));
+    const read = distinct([...added, ...foreign].map(a => reaim(a, turned, upright)), new Set(session.pages.flatMap(p => p.annots.map(a => a.id))));
+    foreign = read.splice(added.length);
+    added = read;
+  }
   if (added.length) {
     page.annots = [...added, ...page.annots];
     session.emit({ kind: 'annots', pageIds: [page.id] });
@@ -159,7 +201,16 @@ export async function loadGhosts(session: Session, page: PageRef, pdfPage: PDFPa
   if (foreign.length) {
     const looked = await stampsAsPictures(session, page, foreign);
     if (!session.pages.includes(page)) return;
-    page.annots = [...looked, ...page.annots];
+    // Pictures arrive after the rest, so they go back to their own place in the file's order.
+    const at = new Map(list.map((d, i) => [d.id as string, i]));
+    const ghosts = [...looked, ...page.annots.filter(a => a.ghost)].sort((a, b) => at.get(a.importedFrom!)! - at.get(b.importedFrom!)!);
+    page.annots = [...ghosts, ...page.annots.filter(a => !a.ghost)];
+    session.emit({ kind: 'annots', pageIds: [page.id] });
+  }
+  // After recovering unsaved work, moved annotations are here without the look they had.
+  const bare = page.annots.filter(a => onlyRestacked(a) && lacksLook(a));
+  if (bare.length) {
+    await readLooks(session, page, bare);
     session.emit({ kind: 'annots', pageIds: [page.id] });
   }
 }
@@ -173,38 +224,12 @@ export const pendingLooks = new Set<Promise<unknown>>();
  * read, the stamp stays as it was.
  */
 async function stampsAsPictures(session: Session, page: PageRef, stamps: Annot[]): Promise<Annot[]> {
-  const src = page.source ? session.sources.get(page.source) : null;
-  if (!src) return stamps;
-  const job = (async () => {
-    const looks = await annotationLooks({ id: src.id, blob: src.blob, password: src.password }, page.index, stamps.map(a => a.importedFrom!));
-    if (!looks.pdf) return stamps;
-    const opened = await openPdf(looks.pdf);
-    try {
-      const out: Annot[] = [];
-      for (const [i, a] of stamps.entries()) {
-        const at = looks.pages[i];
-        if (!at) { out.push(a); continue; }
-        const sheet = await opened.pdf.getPage(at.index + 1);
-        // About 4 pixels per point for small stamps, capped so a page-sized picture stays light.
-        const k = Math.max(1, Math.min(4, 2400 / Math.max(at.w, at.h)));
-        const vp = sheet.getViewport({ scale: k });
-        const canvas = h('canvas');
-        canvas.width = Math.max(1, Math.round(vp.width)); canvas.height = Math.max(1, Math.round(vp.height));
-        await sheet.render({ canvas, viewport: vp, background: 'rgba(0,0,0,0)' } as Parameters<typeof sheet.render>[0]).promise;
-        const blob = await new Promise<Blob | null>(res => canvas.toBlob(res, 'image/png'));
-        const width = canvas.width, height = canvas.height;
-        canvas.width = 0; canvas.height = 0;
-        if (!blob) { out.push(a); continue; }
-        out.push({
-          ...a, kind: 'image', text: undefined,
-          image: { blob, original: blob, width, height, theme: 'original', style: 'neutral', keepPhotos: true, look: { pdf: looks.pdf, page: at.index, of: blob } },
-        });
-      }
-      return out;
-    } finally {
-      await opened.close();
-    }
-  })().catch(err => { console.warn('Reading the look of a stamp', err); return stamps; });
+  const job = picturesOf(session, page, stamps, true).then(looks => stamps.map((a, i): Annot => {
+    const look = looks[i];
+    if (!look) return a;
+    const { blob, width, height, pdf, page: at } = look;
+    return { ...a, kind: 'image', text: undefined, image: { blob, original: blob, width, height, theme: 'original', style: 'neutral', keepPhotos: true, look: { pdf, page: at, of: blob } } };
+  })).catch(err => { console.warn('Reading the look of a stamp', err); return stamps; });
   pendingLooks.add(job);
   try { return await job; } finally { pendingLooks.delete(job); }
 }
@@ -217,7 +242,7 @@ async function stampsAsPictures(session: Session, page: PageRef, stamps: Annot[]
 export function buildOwnFields(viewer: Viewer, v: PageView) {
   const session = viewer.session;
   const fields = v.page.annots.filter(a => a.field && !a.ghost && a.field.type !== 'signature');
-  const pageIndex = () => session?.pages.indexOf(v.page) ?? -1;
+  const pageIndex = () => session?.indexOfPage(v.page) ?? -1;
   let host = v.el.querySelector(':scope > .own-fields') as HTMLElement | null;
   if (!fields.length) { host?.remove(); return; }
   if (!host) { host = h('div', { class: 'own-fields' }); v.el.append(host); }
@@ -304,13 +329,14 @@ export async function buildWidgets(viewer: Viewer, v: PageView, pdfPage?: PDFPag
   if (!pdfPage) pdfPage = (await session.pdfPage(v.page)) ?? undefined;
   if (!pdfPage) return;
   v.widgetsLoaded = true;
+  v.widgetsWithout = v.page.removed.join();
   let list: any[];
   try { list = await pdfPage.getAnnotations({ intent: 'display' }); } catch { return; }
   // Include choices on unmounted pages when clearing the earlier answer to a radio question.
   const fieldObjects = list.some(d => d.radioButton) ? await src.pdf.getFieldObjects().catch(() => null) : null;
   v.widgets.replaceChildren();
   for (const d of list) {
-    if (!d.rect) continue;
+    if (!d.rect || v.page.removed.includes(d.id)) continue;
     const a = toScreen(v.vp, d.rect[0], d.rect[1]), b = toScreen(v.vp, d.rect[2], d.rect[3]);
     const left = Math.min(a[0], b[0]), top = Math.min(a[1], b[1]);
     const w = Math.abs(a[0] - b[0]), ht = Math.abs(a[1] - b[1]);

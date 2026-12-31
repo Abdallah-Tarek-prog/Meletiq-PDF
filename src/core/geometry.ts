@@ -1,6 +1,6 @@
 // Shape outlines, shared by the on-screen overlay and the saved PDF so both look the same.
 
-import { NOTE_SIZE, pointsBounds, type Annot } from './model';
+import { NOTE_SIZE, pointsBounds, type Annot, type Tip } from './model';
 
 export type Seg =
   | ['M', number, number]
@@ -26,6 +26,41 @@ export function ellipsePath(r: number[]): Seg[] {
     ['C', cx - kx, cy - ry, cx - rx, cy - ky, cx - rx, cy],
     ['Z'],
   ];
+}
+
+const eachPoint = (segs: Seg[], map: (x: number, y: number) => number[]): Seg[] => segs.map(s => {
+  const out: number[] = [];
+  for (let i = 1; i + 1 < s.length; i += 2) out.push(...map(s[i] as number, s[i + 1] as number));
+  return [s[0], ...out] as Seg;
+});
+
+/** A closed shape with its corners rounded. Two roundings never meet past the middle of a side. */
+export function roundedPath(pts: number[], radius: number): Seg[] {
+  const n = pts.length / 2, out: Seg[] = [];
+  const at = (i: number) => { const k = (i + n) % n; return [pts[k * 2], pts[k * 2 + 1]]; };
+  for (let i = 0; i < n; i++) {
+    const [x, y] = at(i);
+    const [ax, ay, bx, by] = [at(i - 1), at(i + 1)].flatMap(([ox, oy]) => {
+      const side = Math.hypot(ox - x, oy - y) || 1, k = Math.min(radius, side / 2) / side;
+      return [x + (ox - x) * k, y + (oy - y) * k];
+    });
+    out.push([i ? 'L' : 'M', ax, ay], ['C', ax + (x - ax) * KAPPA, ay + (y - ay) * KAPPA, bx + (x - bx) * KAPPA, by + (y - by) * KAPPA, bx, by]);
+  }
+  return [...out, ['Z']];
+}
+
+/** The four corners of a diamond, turned by its angle. */
+export function diamondPoints(a: Pick<Annot, 'rect' | 'angle'>): number[] {
+  const [x0, y0, x1, y1] = a.rect, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  return turnedBox(polyPath([cx, y0, x1, cy, cx, y1, x0, cy], false), a).flatMap(s => s.slice(1) as number[]);
+}
+
+/** A shape drawn in its box, turned around the middle of it. */
+function turnedBox(segs: Seg[], a: Pick<Annot, 'rect' | 'angle'>): Seg[] {
+  const t = ((a.angle ?? 0) * Math.PI) / 180;
+  if (!t) return segs;
+  const cx = (a.rect[0] + a.rect[2]) / 2, cy = (a.rect[1] + a.rect[3]) / 2, c = Math.cos(t), s = Math.sin(t);
+  return eachPoint(segs, (x, y) => [cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c]);
 }
 
 export function polyPath(pts: number[], close: boolean): Seg[] {
@@ -77,17 +112,7 @@ export function simplify(p: number[], tol = 0.35): number[] {
   return out;
 }
 
-export function arrowHead(x0: number, y0: number, x1: number, y1: number, size: number): Seg[] {
-  const a = Math.atan2(y1 - y0, x1 - x0), s = 0.45;
-  return [
-    ['M', x1, y1],
-    ['L', x1 - size * Math.cos(a - s), y1 - size * Math.sin(a - s)],
-    ['L', x1 - size * Math.cos(a + s), y1 - size * Math.sin(a + s)],
-    ['Z'],
-  ];
-}
-
-/** Size of an arrowhead for a given stroke width, shared by drawing, bounds and saving. */
+/** Length of an arrowhead's sides for a given stroke width, when its line is long enough. Shared by drawing, bounds and saving. */
 export const headSize = (width: number) => 8 + width * 2.2;
 
 /** A curve from one point to another, bent towards a third, as PDF's cubic form. */
@@ -175,32 +200,146 @@ export function headsOf(a: Pick<Annot, 'kind' | 'heads'>): { start: boolean; end
   return { start: h === 'start' || h === 'both', end: h === 'end' || h === 'both' };
 }
 
-/** The outline of a line, arrow or polyline, straight or curved, with its arrowheads as fill. */
-function lineShape(a: Annot): Shape {
+/** The whole line of a line, arrow or polyline, straight or curved, from end to end. This is what a file keeps. */
+export function linePath(a: Pick<Annot, 'kind' | 'pts' | 'bend' | 'smooth'>): Seg[] {
   const p = a.pts ?? [];
-  if (p.length < 4) return { fill: [], stroke: [] };
-  let stroke: Seg[];
-  if (a.kind !== 'polyline' && a.bend && p.length === 4) stroke = bentPath(p[0], p[1], a.bend[0], a.bend[1], p[2], p[3]);
-  else if (a.smooth && p.length >= 6) stroke = throughPath(p);
-  else stroke = polyPath(p, false);
-  const heads = headsOf(a);
-  const fill: Seg[] = [];
-  if (heads.start || heads.end) {
-    const size = headSize(a.width);
-    // Each head points along the curve where it ends, which is the direction from the last control point.
-    const first = stroke[1], last = stroke[stroke.length - 1];
-    const from = (s: Seg | undefined, fallback: number[]): [number, number] =>
-      s?.[0] === 'C' ? [s[3], s[4]] : s?.[0] === 'L' || s?.[0] === 'M' ? [s[1], s[2]] : [fallback[0], fallback[1]];
-    const n = p.length;
-    if (heads.end) {
-      const before = last?.[0] === 'C' ? from(last, p) : [p[n - 4], p[n - 3]];
-      fill.push(...arrowHead(before[0], before[1], p[n - 2], p[n - 1], size));
+  if (a.kind !== 'polyline' && a.bend && p.length === 4) return bentPath(p[0], p[1], a.bend[0], a.bend[1], p[2], p[3]);
+  return a.smooth && p.length >= 6 ? throughPath(p) : polyPath(p, false);
+}
+
+// ---- Arrowheads ----
+//
+// The line stops where its head begins, so the tip stays sharp however thick the line is. A head never
+// takes more than its share of a short line, and on a curve it lies along the stretch it covers.
+
+/** Half the angle at the tip. */
+const SPREAD = 0.45;
+
+/** One stretch of a line as a cubic: x and y of its start, two handles and end. */
+interface Piece { p: number[]; straight: boolean }
+
+function piecesOf(segs: Seg[]): Piece[] {
+  const out: Piece[] = [];
+  let x = 0, y = 0;
+  for (const s of segs) {
+    if (s[0] === 'Z') continue;
+    const [ex, ey] = s.slice(-2) as number[];
+    if (s[0] === 'C') out.push({ p: [x, y, ...s.slice(1) as number[]], straight: false });
+    else if (s[0] === 'L' && (ex !== x || ey !== y)) out.push({ p: [x, y, x + (ex - x) / 3, y + (ey - y) / 3, x + ((ex - x) * 2) / 3, y + ((ey - y) * 2) / 3, ex, ey], straight: true });
+    x = ex; y = ey;
+  }
+  return out;
+}
+
+const pointAt = (p: number[], t: number): [number, number] => {
+  const u = 1 - t, a = u * u * u, b = 3 * u * u * t, c = 3 * u * t * t, d = t * t * t;
+  return [a * p[0] + b * p[2] + c * p[4] + d * p[6], a * p[1] + b * p[3] + c * p[5] + d * p[7]];
+};
+
+/** The part of a cubic between two of its positions. */
+function between(p: number[], from: number, to: number): number[] {
+  const first = (q: number[], t: number) => {
+    const mix = (i: number, j: number, l: number[]) => [l[i] + (l[j] - l[i]) * t, l[i + 1] + (l[j + 1] - l[i + 1]) * t];
+    const a = mix(0, 2, q), b = mix(2, 4, q), c = mix(4, 6, q), d = mix(0, 2, [...a, ...b]), e = mix(0, 2, [...b, ...c]);
+    return [q[0], q[1], ...a, ...d, ...mix(0, 2, [...d, ...e])];
+  };
+  const back = (q: number[]) => [q[6], q[7], q[4], q[5], q[2], q[3], q[0], q[1]];
+  const head = to < 1 ? first(p, to) : p;
+  return from > 0 ? back(first(back(head), 1 - from / to)) : head;
+}
+
+const lengthOf = ({ p, straight }: Piece): number => {
+  if (straight) return Math.hypot(p[6] - p[0], p[7] - p[1]);
+  let sum = 0, [x, y] = p;
+  for (let i = 1; i <= 24; i++) { const [nx, ny] = pointAt(p, i / 24); sum += Math.hypot(nx - x, ny - y); x = nx; y = ny; }
+  return sum;
+};
+
+/** A place on a line: its position there, counted in pieces, such as 1.5 for the middle of the second one. */
+interface Cut { at: number; x: number; y: number }
+
+/** Going back from an end of the line, the first place that is this far from its tip in a straight line. */
+function backFrom(line: Piece[], end: boolean, reach: number): Cut {
+  const n = line.length, tip = end ? pointAt(line[n - 1].p, 1) : pointAt(line[0].p, 0);
+  const place = (d: number): Cut => {
+    const at = end ? n - d : d, i = Math.min(n - 1, Math.floor(at)), [x, y] = pointAt(line[i].p, at - i);
+    return { at, x, y };
+  };
+  const far = (d: number) => { const c = place(d); return Math.hypot(c.x - tip[0], c.y - tip[1]) >= reach; };
+  for (let k = 1; k <= n * 32; k++) {
+    if (!far(k / 32)) continue;
+    let lo = (k - 1) / 32, hi = k / 32;
+    for (let i = 0; i < 24; i++) { const mid = (lo + hi) / 2; if (far(mid)) hi = mid; else lo = mid; }
+    return place(hi);
+  }
+  return place(n);
+}
+
+/**
+ * A head pointing right with its tip at the origin: x runs back along the line, y across it. Line widths
+ * are drawn as filled outlines, so a dashed line still has a solid head. The line stops at cut.
+ */
+function tipShape(tip: Tip, long: number, half: number, width: number): { segs: Seg[]; cut: number } {
+  const poly = (...p: number[]) => polyPath(p, true), edge = Math.min(long * 0.6, width / Math.sin(SPREAD));
+  // An outline is the shape with a smaller one of itself cut out, which runs the other way round.
+  const hollow = (segs: Seg[], middle: number, inner: number, cut: number) => {
+    const k = (inner - width) / inner;
+    return { segs: k > 0.15 ? [...segs, ...eachPoint(segs, (x, y) => [middle + (x - middle) * k, -y * k])] : segs, cut };
+  };
+  switch (tip) {
+    case 'arrow': return { segs: poly(0, 0, long, half, long + edge, half, edge, 0, long + edge, -half, long, -half), cut: edge / 2 };
+    case 'crow': { const e = (edge * half) / long; return { segs: poly(long, 0, 0, half, 0, half - e, long - edge, 0, 0, e - half, 0, -half), cut: 0 }; }
+    case 'bar': { const w = Math.max(1, width); return { segs: poly(0, half, w, half, w, -half, 0, -half), cut: w / 2 }; }
+    case 'dot': case 'dot-outline': {
+      const r = half * 0.85, segs = ellipsePath([0, -r, 2 * r, r]);
+      return tip === 'dot' ? { segs, cut: r } : hollow(segs, r, r, 2 * r);
     }
-    if (heads.start) {
-      const after = first?.[0] === 'C' ? [first[1], first[2]] : [p[2], p[3]];
-      fill.push(...arrowHead(after[0], after[1], p[0], p[1], size));
+    case 'diamond': case 'diamond-outline': {
+      const b = half * 0.8, segs = poly(0, 0, long / 2, b, long, 0, long / 2, -b);
+      return tip === 'diamond' ? { segs, cut: long * 0.75 } : hollow(segs, long / 2, ((long / 2) * b) / Math.hypot(long / 2, b), long);
+    }
+    default: {
+      const segs = poly(0, 0, long, half, long, -half), inner = (long * half) / (half + Math.hypot(long, half));
+      return tip === 'triangle-outline' ? hollow(segs, long - inner, inner, long) : { segs, cut: long };
     }
   }
+}
+
+/** The outline of a line, arrow or polyline, with its arrowheads as fill and the line cut to meet them. */
+function lineShape(a: Annot): Shape {
+  const path = linePath(a), heads = headsOf(a), line = heads.start || heads.end ? piecesOf(path) : [];
+  if (!line.length) return { fill: [], stroke: path };
+  const total = line.reduce((sum, piece) => sum + lengthOf(piece), 0), both = heads.start && heads.end;
+  const long = headSize(a.width) * Math.cos(SPREAD), half = headSize(a.width) * Math.sin(SPREAD);
+  const fill: Seg[] = [];
+
+  /** Adds a head and returns where the line stops for it. */
+  const add = (end: boolean): number => {
+    // Room for the head: the last straight stretch, or all of a curve, less some line left to see.
+    const piece = line[end ? line.length - 1 : 0], room = piece.straight ? lengthOf(piece) : total, shared = both && (line.length === 1 || !piece.straight);
+    // Smaller on a short line, but always clearly wider than it, and never past its share of the length.
+    const wanted = Math.max((room * (shared ? 0.35 : 0.65)) / long, (a.width * 1.1) / half, room < total ? 0.5 : 0);
+    const k = Math.min(1, wanted, (total * (both ? 0.5 : 1)) / long);
+    const tip = end ? pointAt(line[line.length - 1].p, 1) : pointAt(line[0].p, 0), base = backFrom(line, end, long * k);
+    const d = Math.hypot(tip[0] - base.x, tip[1] - base.y);
+    if (!d) return end ? line.length : 0;
+    // Shrinks once more when a line that doubles back never gets that far from its own tip.
+    const fit = Math.min(k, d / long), { segs, cut } = tipShape(a.tips?.[end ? 'end' : 'start'] ?? 'triangle', long * fit, half * fit, a.width);
+    const ux = (tip[0] - base.x) / d, uy = (tip[1] - base.y) / d;
+    fill.push(...eachPoint(segs, (x, y) => [tip[0] - ux * x - uy * y, tip[1] - uy * x + ux * y]));
+    return cut > 0 ? backFrom(line, end, cut).at : end ? line.length : 0;
+  };
+  const to = heads.end ? add(true) : line.length, from = heads.start ? add(false) : 0;
+
+  const stroke: Seg[] = [];
+  line.forEach(({ p, straight }, i) => {
+    const t0 = Math.max(0, from - i), t1 = Math.min(1, to - i);
+    // A sliver left by rounding would still be drawn as a dot, because lines have round ends.
+    if (t1 - t0 < 1e-4) return;
+    const q = between(p, t0, t1);
+    if (!stroke.length) stroke.push(['M', q[0], q[1]]);
+    stroke.push(straight ? ['L', q[6], q[7]] : ['C', q[2], q[3], q[4], q[5], q[6], q[7]]);
+  });
   return { fill, stroke };
 }
 
@@ -299,14 +438,21 @@ export function shapeOf(a: Annot): Shape {
       for (const p of a.paths ?? []) stroke.push(...smoothPath(p));
       return { fill: [], stroke };
     }
-    case 'rect':
     case 'redact':
     case 'whiteout': {
       const p = rectPath(r);
       return { fill: p, stroke: p };
     }
+    case 'rect': {
+      const p = turnedBox(a.round ? roundedPath(rotatedCorners({ rect: r }), a.round) : rectPath(r), a);
+      return { fill: p, stroke: p };
+    }
+    case 'diamond': {
+      const pts = diamondPoints(a), p = a.round ? roundedPath(pts, a.round) : polyPath(pts, true);
+      return { fill: p, stroke: p };
+    }
     case 'ellipse': {
-      const p = ellipsePath(r);
+      const p = turnedBox(ellipsePath(r), a);
       return { fill: p, stroke: p };
     }
     case 'line':
@@ -402,7 +548,7 @@ export function annotBounds(a: Annot): [number, number, number, number] {
   else if (a.kind === 'ink' || a.kind === 'line' || a.kind === 'polyline' || a.kind === 'polygon') pad = Math.max(a.width, 1);
   else if (a.kind === 'cloud') pad = 8;
   else if (a.kind === 'measure') pad = Math.max(a.width, 1) + 14;
-  else if (a.kind === 'rect' || a.kind === 'ellipse' || a.kind === 'callout' || a.kind === 'stamp') pad = a.width / 2 + 0.5;
+  else if (a.kind === 'rect' || a.kind === 'ellipse' || a.kind === 'diamond' || a.kind === 'callout' || a.kind === 'stamp') pad = a.width / 2 + 0.5;
   const pts: number[] = rotatedCorners(a);
   if (a.pts && a.kind === 'callout') pts.push(...a.pts);
   // A curve stays inside the triangle of its ends and its bend, and a smooth line bulges a little past its points.
@@ -470,6 +616,10 @@ export function transformAnnot(a: Annot, map: (x: number, y: number) => number[]
   if (a.angle !== undefined && a.angle % 360 === rotation) {
     out.rect = [cx - w / 2, cy - ht / 2, cx + w / 2, cy + ht / 2];
     out.angle = 0;
+  } else if (a.angle) {
+    // Turned some other way: it keeps its size, and the page's own turn comes off its angle.
+    out.rect = [cx - w / 2, cy - ht / 2, cx + w / 2, cy + ht / 2];
+    out.angle = a.angle - rotation;
   } else {
     out.rect = [Math.min(c0[0], c1[0]), Math.min(c0[1], c1[1]), Math.max(c0[0], c1[0]), Math.max(c0[1], c1[1])];
   }

@@ -163,8 +163,9 @@ internal sealed class AppUpdater(Action<object> notify)
             if (payload != Path.Combine(AppContext.BaseDirectory, "payload")) throw new InvalidDataException("Invalid staged update path.");
             try { using var parent = Process.GetProcessById(pid); if (!parent.WaitForExit(120_000)) throw new IOException("The app is still open. The update was not installed."); }
             catch (ArgumentException) { /* Already exited. */ }
-            UpdatePackage.Install(payload, args[2]);
-            var exe = Path.Combine(args[2], "PDFy.exe");
+            var manifest = UpdatePackage.Install(payload, args[2]);
+            var exe = Path.Combine(args[2], manifest.Files.ContainsKey(UpdatePackage.ExecutableName)
+                ? UpdatePackage.ExecutableName : UpdatePackage.LegacyExecutableName);
             if (args[4] == "restart") Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = args[2] });
             else Process.Start(new ProcessStartInfo(exe, "--repair-taskbar") { UseShellExecute = false, CreateNoWindow = true });
             Directory.Delete(payload, true);

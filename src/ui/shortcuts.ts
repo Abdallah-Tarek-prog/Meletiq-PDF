@@ -37,11 +37,13 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'first-page', group: 'Navigating', label: 'Go to first page', icon: 'firstPage', keys: ['Home'] },
   { id: 'last-page', group: 'Navigating', label: 'Go to last page', icon: 'lastPage', keys: ['End'] },
   { id: 'go-to-page', group: 'Navigating', label: 'Go to a page number (when page controls are Hidden: show or hide them)', icon: 'thumbs', keys: ['Ctrl+G'], global: true, pdfy: true },
-  { id: 'view-back', group: 'Navigating', label: 'Back to where you were before a jump (link, outline, search, page number)', icon: 'chevLeft', keys: ['Alt+Left'], pdfy: true },
-  { id: 'view-forward', group: 'Navigating', label: 'Forward again after going back', icon: 'chevRight', keys: ['Alt+Right'], pdfy: true },
+  { id: 'view-back', group: 'Navigating', label: 'Back to the last page you read (a page counts after 5 seconds)', icon: 'chevLeft', keys: ['Alt+Left'], pdfy: true },
+  { id: 'view-forward', group: 'Navigating', label: 'Forward to the next page you read, after going back', icon: 'chevRight', keys: ['Alt+Right'], pdfy: true },
   { id: 'zoom-in', group: 'Navigating', label: 'Zoom in (also Ctrl+mouse wheel)', icon: 'zoomIn', keys: ['Ctrl+Plus', 'Ctrl+Shift+Plus'], global: true },
   { id: 'zoom-out', group: 'Navigating', label: 'Zoom out (also Ctrl+mouse wheel)', icon: 'zoomOut', keys: ['Ctrl+Minus'], global: true },
   { id: 'fit-page', group: 'Navigating', label: 'Fit the whole page', icon: 'fitPage', keys: ['Ctrl+0'], global: true },
+  { id: 'tab-left', group: 'Navigating', label: 'File to the left on the tab bar', icon: 'chevLeft', keys: ['Ctrl+PageUp'], global: true, pdfy: true },
+  { id: 'tab-right', group: 'Navigating', label: 'File to the right on the tab bar', icon: 'chevRight', keys: ['Ctrl+PageDown'], global: true, pdfy: true },
   { id: 'tab-n', group: 'Navigating', label: 'Go to document 1 to 9', icon: 'thumbs', keys: ['Ctrl+1-9'], global: true, fixed: true },
   { id: 'close-tab', group: 'Navigating', label: 'Close current document', icon: 'close', keys: ['Ctrl+W'], global: true },
   { id: 'reopen-closed', group: 'Navigating', label: 'Reopen the document you closed last', icon: 'history', keys: ['Ctrl+Shift+T'], global: true, pdfy: true },
@@ -57,6 +59,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'strikeout', group: 'Annotating', label: 'Strikeout', icon: 'strike', keys: ['X'] },
   { id: 'squiggly', group: 'Annotating', label: 'Squiggly', icon: 'squiggly', keys: ['G'] },
   { id: 'stamper', group: 'Annotating', label: 'Stamper (an image)', icon: 'stamper', keys: ['K'] },
+  { id: 'figures', group: 'Annotating', label: 'Excalidraw figures', icon: 'figures', keys: ['F'], pdfy: true },
   { id: 'signature', group: 'Annotating', label: 'Signature', icon: 'signature', keys: ['S'] },
   { id: 'ink', group: 'Annotating', label: 'Ink (pen)', icon: 'pen', keys: ['I'] },
   { id: 'temporary-ink', group: 'Annotating', label: 'Temporary ink (screen only, never saved)', icon: 'sparkle', keys: ['Ctrl+I'], pdfy: true },
@@ -79,6 +82,12 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'edit-object', group: 'Annotating', label: 'Edit the chosen text box, comment or equation', icon: 'edit', keys: ['Enter'], fixed: true, pdfy: true },
   { id: 'nudge', group: 'Annotating', label: 'Move the chosen object a little (Shift: further)', icon: 'hand', keys: ['Up', 'Down', 'Left', 'Right'], fixed: true, pdfy: true },
   { id: 'duplicate', group: 'Annotating', label: 'Duplicate selected object', icon: 'copy', keys: ['Ctrl+D'], pdfy: true },
+  { id: 'stack-front', group: 'Annotating', label: 'Bring selected objects to the front', icon: 'toFront', keys: ['Ctrl+Shift+]'], pdfy: true },
+  { id: 'stack-forward', group: 'Annotating', label: 'Bring selected objects forward, over the next one', icon: 'forward', keys: ['Ctrl+]'], pdfy: true },
+  { id: 'stack-backward', group: 'Annotating', label: 'Send selected objects backward, under the next one', icon: 'backward', keys: ['Ctrl+['], pdfy: true },
+  { id: 'stack-back', group: 'Annotating', label: 'Send selected objects to the back', icon: 'toBack', keys: ['Ctrl+Shift+['], pdfy: true },
+  { id: 'group', group: 'Annotating', label: 'Group selected objects', icon: 'group', keys: ['Ctrl+Alt+G'], pdfy: true },
+  { id: 'ungroup', group: 'Annotating', label: 'Ungroup selected objects', icon: 'ungroup', keys: ['Ctrl+Alt+Shift+G'], pdfy: true },
   // Study tools, PDFy's own
   { id: 'lookup', group: 'Study', label: 'Look up the selected word', icon: 'book', keys: ['D'], pdfy: true },
   { id: 'lookup-toggle', group: 'Study', label: 'Word lookup on or off', icon: 'book', keys: ['Ctrl+Shift+D'], pdfy: true },
@@ -91,6 +100,7 @@ export const SHORTCUTS: Shortcut[] = [
   { id: 'save', group: 'Other', label: 'Save', icon: 'save', keys: ['Ctrl+S'], global: true },
   { id: 'save-as', group: 'Other', label: 'Save as', icon: 'saveas', keys: ['Ctrl+Shift+S'], global: true },
   { id: 'fullscreen', group: 'Other', label: 'Full screen on (Escape turns it off)', icon: 'fullscreen', keys: ['F11'], global: true },
+  { id: 'present', group: 'Other', label: 'Present the pages full screen (Escape stops)', icon: 'play', keys: ['F5'], global: true, pdfy: true },
   { id: 'find', group: 'Other', label: 'Find', icon: 'search', keys: ['Ctrl+F'], global: true },
   { id: 'next-result', group: 'Other', label: 'Next search result', icon: 'chevDown', keys: ['F3'], global: true },
   { id: 'prev-result', group: 'Other', label: 'Previous search result', icon: 'chevUp', keys: ['Shift+F3'], global: true },
@@ -113,7 +123,9 @@ function saveOverrides(o: Record<string, string[]>) {
 export function keysFor(id: string): string[] {
   const s = SHORTCUTS.find(x => x.id === id);
   if (!s) return [];
-  return overrides()[id] ?? s.keys;
+  const o = overrides();
+  // A default key you gave to another tool no longer belongs to this one.
+  return o[id] ?? s.keys.filter(k => !Object.entries(o).some(([other, keys]) => other !== id && keys.includes(k)));
 }
 
 /** How a shortcut is written for people: "Ctrl+Plus" becomes "Ctrl++". */
@@ -147,7 +159,8 @@ export function match(e: KeyboardEvent): Shortcut | null {
   const combo = comboOf(e);
   if (!combo) return null;
   const o = overrides();
-  return SHORTCUTS.find(s => !s.fixed && (o[s.id] ?? s.keys).includes(combo)) ?? null;
+  // A key you chose yourself wins over the default key of a tool added later.
+  return SHORTCUTS.find(s => !s.fixed && o[s.id]?.includes(combo)) ?? SHORTCUTS.find(s => !s.fixed && (o[s.id] ?? s.keys).includes(combo)) ?? null;
 }
 
 // ---- The list, where keys can be changed ----

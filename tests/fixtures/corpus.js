@@ -83,7 +83,7 @@ window.__corpusOne = async function corpusOne(name) {
         await put(before.data, 'before');
         await put(after.data, 'after');
       }
-      out.rebuilt = built.warnings.some(w => w.includes('internal damage'));
+      out.rebuilt = built.warnings.some(w => w.includes('Saved as pictures'));
       // Pages rebuilt as pictures are resampled, so fine lines differ a little by nature.
       if (diff > (out.rebuilt ? 0.35 : 0.02) && before.data.width > 60 && before.data.height > 60) out.problem = `${out.diff}% of the page looks different`;
       if (before.text !== after.text && !out.rebuilt) {

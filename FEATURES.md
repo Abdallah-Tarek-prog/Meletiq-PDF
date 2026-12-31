@@ -81,9 +81,12 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 
 | Feature | What the user sees | Status |
 |---|---|---|
-| Xodo's layout | One toolbar row with icons and labels. **Read** has Open, Save, Print, Actions, Undo, Edit, the panels (Pages, Outline, Bookmarks, Comments, Search), View and More. **Edit** has Xodo's markup tools in Xodo's order, with the study tools beside the text tools. Close or Escape goes back to Read | ✅ |
-| One Actions menu | Every document tool (pages, convert, protect and sign, forms, tools) in one menu with a search box. Ctrl+K opens it | ✅ |
-| Nothing cut off | Tools that do not fit the window move into More | ✅ |
+| Xodo's layout | One toolbar row with icons and labels. **Read** has Open, Save, Print, Actions, Undo, Edit, the panels (Pages, Outline, Bookmarks, Comments, Search), View and More. **Edit** has the markup and drawing tools, then Figures and Insert, the study tools, shapes, and pictures and signing. Close or Escape goes back to Read | ✅ |
+| One Actions menu | Every document tool in one menu, grouped by task (insert, pages, whole file, save as, protect, forms and more). Ctrl+K opens it, and its search finds every tool in the app | ✅ |
+| Excalidraw figures | F, the Edit toolbar, Actions or a right-click opens a window to search figures, browse them by topic, or reuse recent ones. They come in as editable shapes or one picture. Get more from the public libraries, open and export Excalidraw files, keep your own figures, and paste or drop drawings on a page. Checked by command-line tests, not yet in the app window | 🔵 |
+| Formatting bar | Colours, thickness, angle and the rest for what you select take the place of the file name in the title bar, so nothing covers the page. It is hidden when there is nothing to change. Settings can put it below the tabs, at the bottom or over the page. In each, controls that belong together sit together, the ones for that kind of object first, and thickness, opacity, corners, sizes and angle can be typed. What does not fit goes under More. Checked by command-line tests, not yet in the app window | 🔵 |
+| Your own toolbars and favourites | Settings → Toolbars and favourites, or a right-click on any tool. Checked by command-line tests, not yet in the app window | 🔵 |
+| Nothing cut off | Tools that do not fit the window move into More, in the same groups. Actions, Figures and Insert stay on the Edit toolbar | ✅ |
 | Xodo's keyboard shortcuts | The same keys as the installed Xodo, read from its own shortcut list: H highlight, U underline, G squiggly, C sticky, I ink, M marker, E eraser, T text box, R square, O oval, L line, A arrow, S signature, K stamper, P pan, Ctrl+M multi-select, Ctrl+L lasso, Ctrl+R read aloud, Ctrl+1 to 9 for documents, F11 full screen | ✅ |
 | Changing the shortcuts | F1 lists every shortcut, grouped as in Xodo. Change any key, see clashes, and reset to Xodo's keys | ✅ |
 | Keys with an Arabic layout | Shortcuts follow the key's position, so they work while typing Arabic | ✅ |
@@ -100,7 +103,7 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 |---|---|---|
 | Full-screen page editor | The Pages button fills the window with large pages. Tick pages to rotate, duplicate, extract or delete. Drag to reorder (see the 2026-11-10 update). A round + inserts a PDF, a picture or new pages. Settings can switch the button back to the side list | ✅ |
 | Create document | The + beside the tabs: Browse file or Create document. Blank, lined, narrow lined, grid, dotted, graph, Cornell notes or music staff; A4, Letter, A5, A3, Legal or Tabloid; portrait or landscape; up to 500 pages. Or a PDF from pictures. The lines are sharp vector lines | ✅ |
-| Insert pages | The same papers, inserted before or after a page, or at the end | ✅ |
+| Insert pages | The same papers, inserted before or after a page, or at the end. Right-click > Insert page after gives the new page the colour that is under the pointer | ✅ |
 | Pen shortcut from Read | I opens Edit with the pen, even right after typing a thickness | ✅ |
 | Colours keep their size | Each colour of each tool keeps its own thickness and opacity | ✅ |
 | Pen and tablet settings | Pointer while drawing (cross, dot, pen-size ring, arrow, hidden), only the pen draws, side button (erase, select, move, menu), eraser end, write straight away in Read, smoothing, Shift for straight lines, a test pad that shows what Windows reports | ✅ simulated pen events; 🔵 not yet tried with a real tablet |
@@ -115,16 +118,17 @@ Laid out like the Xodo app installed on this PC (Xodo 6.3.4, the Microsoft Store
 | Feature | What the user sees | Status |
 |---|---|---|
 | Curved, double and control arrows | Edit → Shapes → Lines and arrows: Line, Arrow, Double arrow, Curved line, Curved arrow and Control arrow. A curve is drawn by dragging from start to end; a diamond in its middle bends it (double-click it to straighten). Any line or arrow can be bent the same way. The control arrow passes smoothly through points you click; each point can be dragged afterwards. Saved as curves other PDF apps show | ✅ |
-| Line styles and arrowheads | The style bar has Line (solid, dashed, dotted) for lines, arrows and outlined shapes, and Heads (none, end, start, both) for any line, curve or polyline. Saved so other apps show them too | ✅ |
+| Line styles and arrowheads | The style bar has Line (solid, dashed, dotted) for lines, arrows and outlined shapes, and Arrow (none, end, start, both) for any line, curve or polyline. Saved so other apps show them too | ✅ |
 | Text that does not fit | A text box or callout made too small shows the lines that fit and ends the last one in "…", on screen, when printed and in the saved file | ✅ |
 | Word lookup only when asked | Selecting text never opens the dictionary. With Word lookup on, a double-click does; the book button over a selection and D always do | ✅ |
 | Page editor reordering | Press a page and move it, with a mouse, pen or (after holding a moment) a finger. The page lifts and follows the pointer, the others slide aside to show where it lands, and the list scrolls near its edges. Tick several to move them together. Keyboard: arrows move between pages, Space ticks, Ctrl+arrows move the ticked pages, Ctrl+Home/End send them to the start or end. "Move to…" sends them to a page number | ✅ |
 | Pan and text selection | The page's invisible text sat squashed at the top of each newly shown page until the next zoom, so presses on words panned instead of selecting. Fixed. Pressing in the gap between words or just beside a line now selects text; a lost mouse release can no longer leave Pan stuck; pen strokes and lines only take clicks on themselves, so words under a circled passage stay selectable | ✅ |
+| Words in text boxes | With Pan, dragging over the words of a text box, callout or Markdown note selects them; the bar over them copies, looks up, highlights, underlines or strikes them. The marking tools work there too. A mark stays on its words when the box is moved, turned, resized, copied, edited, saved and reopened; the same mark again takes it off. A click chooses the box; its edge or the empty space beside its words moves it. Words of flattened and locked boxes can be selected and marked too | ✅ |
 | Flatten some objects | Right-click an object → Flatten into the page, or the Flatten button when objects are chosen. Actions → Flatten some… flattens chosen kinds (pen drawings, lines and arrows, shapes, text boxes, highlights, pictures, notes, measurements) on this page or every page, including annotations from other apps. The rest stay editable. Undo works until saving | ✅ |
 | Pictures from other apps | A picture another PDF app placed (usually as a stamp) stays a picture when moved or resized, instead of turning into a "Stamp" box, and is saved with its original look at full quality | ✅ |
 | Auto-correct | Fixes common slips as you type in text boxes, callouts, comments, replies and Markdown notes: misspellings ("teh"), missing apostrophes ("dont"), a lone "i", "THe", and a capital at the start of each sentence. English words only; Arabic is left as typed. Backspace straight after a correction puts back what was typed and that word is left alone from then on. Settings → Typing and auto-correct turns each part off | ✅ |
 | Two panes: resize and float | A bar between the two panes drags to share the space (double-click for half and half; arrow keys when it has the keyboard). The layout button on the second pane's tab bar, or View, chooses Side by side, Top and bottom, or Floating window: the second document in a window that moves by its tab bar and resizes from any edge or corner. Double-click its tab bar to dock it again. Remembered | ✅ |
-| Keyboard navigation | Arrows and Page Up/Down scroll even when a toolbar button has the keyboard. Left and Right turn the page when it is not wider than the window. Tap Space for a screen down (Shift+Space up), hold it to pan. Ctrl+G goes to a page number. Alt+Left returns to where you were before a jump (link, outline, search, page number) and Alt+Right goes forward. With an object chosen, Tab and Shift+Tab move to the next or previous one and Enter edits it. In One page view the arrows carry on to the next page | ✅ |
+| Keyboard navigation | Arrows and Page Up/Down scroll even when a toolbar button has the keyboard. Left and Right turn the page when it is not wider than the window. Tap Space for a screen down (Shift+Space up), hold it to pan. Ctrl+G goes to a page number. Alt+Left and Alt+Right go back and forward through the pages you read in this document: a page counts after 5 seconds on screen without a break, so pages you only pass do not. With an object chosen, Tab and Shift+Tab move to the next or previous one and Enter edits it. In One page view the arrows carry on to the next page | ✅ |
 
 ## 1b. Study tools (added 2026-11-05)
 
@@ -182,6 +186,7 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Side-by-side document panes with separate tab bars; move tabs between halves, edit/save either pane, and merge back without closing files | ✅ |
 | Natural A–Z tab order from every opening route, including separate Explorer opens, file pickers, drops, collections, history and recovery | ✅ |
 | Tabs arranged by hand keep their order: new tabs go at the end instead of re-sorting A–Z; A–Z returns once every tab is closed | ✅ (2026-11-17, browser test) |
+| Two arrows left of the tabs slide them along without leaving the open file; they show only when the tabs do not all fit | 🔵 Checked by command-line tests, not yet in the app window |
 | Ctrl+Tab goes to the last tab used, like Alt+Tab; hold Ctrl and press Tab again to go further back; Ctrl+Shift+Tab goes the other way; stays within the focused split side | ✅ (2026-11-17, browser test with real key presses) |
 | GitHub Releases updates: automatic checks/downloads, checksum verification, installation after the normal save/close flow, and a previous-release backup | ✅ |
 | Continuous, single-page and two-page views | ✅ |
@@ -196,10 +201,12 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Clickable links and internal jumps | ✅ |
 | Night and sepia reading modes | ✅ |
 | Reflow (text-only reading) view | ✅ |
-| Read aloud | 🔵 |
+| Read aloud | ✅ Natural offline English voice (one 91 MB download), pause, sentence jumps, speed, page marking; other languages use Windows voices |
 | Full screen | ✅ |
 | Right-click menus on pages, objects and thumbnails | ✅ |
-| Shortcuts list (F1), Home, End, Space to pan or scroll, Ctrl+G, Alt+Left back, Ctrl+A for page text | ✅ |
+| Right-click on selected text: only Copy text, Look up, Highlight, Underline, Strikeout and Read aloud from here | 🔵 Checked by command-line tests, not yet in the app window |
+| Copy image: right-click a picture in the PDF or one you added, and paste it into any program at its own full size | 🔵 Checked by command-line tests with a simulated clipboard, not yet in the app window. A picture the PDF stores in strips copies one strip |
+| Shortcuts list (F1), Home, End, Space to pan or scroll, Ctrl+G, Alt+Left and Alt+Right for pages read, Ctrl+A for page text | ✅ |
 | Recent files, recently closed (kept 7 days, reopen at the same page, Ctrl+Shift+T) and collections, on the Home screen | ✅ |
 | Print | Prepares every page with your edits. Sending to a real printer is not tested | 🟡 |
 | Password-protected PDFs open | ✅ |
@@ -223,10 +230,20 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Insert image | ✅ |
 | Measure: distance, perimeter, area, with a scale | ✅ |
 | Move, resize, recolour, delete | ✅ |
-| Bring to front, send to back | ✅ |
+| Bring to front, bring forward, send backward, send to back | ✅ For one or several objects, including pictures, figures and objects already in the file. Right-click, the Order button, Ctrl+] and Ctrl+[ |
 | Select several objects, move, align and delete together | ✅ |
+| Turn objects freely: a round handle, any angle typed (27 or 27.5), steps only with Shift, and back to upright | 🔵 Ovals, boxes, diamonds, polygons, pen strokes, text, pictures and whole groups. A drag stops at any angle, nothing pulls it to upright or 45°. Kept in the saved file. A turned picture or stamp also reopens with its angle; one changed by another app since, or saved before 2026-12-29 with nothing else added to it, looks the same but counts from 0. Not yet tried in the app window |
+| Diagrams: snapping guides, even spacing, groups, arrows that stay connected, arrowhead styles, rounded corners, diamonds | 🔵 Checked by command-line tests, not yet in the app window |
+| Hold Ctrl to draw one object after another, also from the end of the last one, with nothing selected in between | 🔵 Same |
+| Live preview: thickness, opacity, angle, corners, sizes and colours change on the page while you adjust them. On by default, in Settings → Toolbars and favourites | 🔵 Same |
+| Layers panel for the page's objects: order, rename, lock, hide, animate | 🔵 Same |
+| Present full screen (F5), with animations click by click | 🔵 Same |
+| Interactive lessons on the page: click through steps with captions, Back and Restart, kept in the PDF | 🔵 Pictures or simple shapes per step. The three buttons also work in Edit with Pan (2026-12-30), where the rest of the lesson is still chosen and moved. Checked by command-line tests and with real clicks in a hidden browser, not yet in the app window |
+| Videos that play in their place on the page, with an option to fill the page or start silently by themselves | 🔵 Same. MP4, MOV or WebM up to 100 MB |
+| Eyedropper: a colour from anywhere on screen | 🔵 Same |
+| Rescale page and Add space, in Actions, for this page or every page | 🔵 Same. They replace the bars at the page edges |
 | Comment replies and review status, saved with the file | ✅ |
-| Quick bar over selected text | ✅ |
+| Quick bar over selected text | ✅ Look up, read aloud from there, mark, redact, copy |
 | Edit annotations made in other apps | ✅ |
 | Undo and redo | ✅ |
 | Comments list | ✅ |
@@ -237,7 +254,7 @@ Source: xodo.com tool list and the Xodo app store listings.
 | File attachment pinned to a spot on a page | ✅ |
 | Sound annotations | Voice notes record with a level meter, can be heard before keeping, and pin to the page. One click opens a player (play, seek, speed, save a copy, delete), also after saving and reopening. Stored as attached files, not the old PDF sound format, so other PDF apps open them as files | 🟡 |
 | Video notes | Record with the camera or the screen plus microphone, watch back, keep, and pin to the page. Stored inside the PDF as an attached file (MP4 where possible, about 9 MB a minute) and played in a small player. Tested with the test browser's fake camera, not yet with a real one | 🟡 |
-| AI agents (MCP connector): read pages, add notes, buttons, page actions and files, save. Off until turned on, this PC and Windows account only, every change marked and undoable | ✅ |
+| AI agents (MCP connector): read pages, add notes, buttons, page actions and files, draw connected diagrams, group, align, turn and animate objects, use Excalidraw figures, present, arrange the toolbars, save. Off until turned on, this PC and Windows account only, every change marked and undoable | ✅ |
 | Real-time collaboration | ☁️ |
 
 ### Edit and pages
@@ -251,6 +268,7 @@ Source: xodo.com tool list and the Xodo app store listings.
 | Extract pages | ✅ |
 | Crop pages | ✅ |
 | Compress PDF. 1.6 MB picture file became 0.2 MB in testing | ✅ |
+| Compress, Smart level (first in the list): each picture in the smallest form that still looks the same, saved as a copy | 🔵 Exact forms are tried first, then fewer flat colours, then JPEG. A changed picture is compared with the original in blocks of 16 by 16 pixels, and left as it is when nothing matches, so a picture never gets bigger. One that was changed is marked and never reduced again. Print colours, one see-through colour and turned-round colours are left alone. Checked on made-up pictures in a hidden browser; not yet tried on real files. Batch still uses the Medium level |
 | Redact, including search and redact. The page becomes a picture, so the text is truly gone | ✅ |
 
 ### Forms and signing
@@ -315,7 +333,7 @@ Adobe's own matrix could not be fully read, so treat this list as close, not exh
 | Form field auto-detect | ✅ |
 | Create PDF from a web page | ✅ |
 | Accessibility check. A quick check, no auto-tagging | 🟡 |
-| Scripts, buttons and page-open actions in PDFs. Runs page-open actions, push buttons, links and form calculations (pdf.js script engine, loaded only when needed). Settings: only PDFs saved on this PC (default; others ask first), all PDFs, or off. Make your own: Button tool and "When this page opens…" (play a video or voice note, go to a page, open a link, show a message, or a hand-written script). Form totals, trust and blocking are tested. Once saved and reopened, a button can be pressed but no longer edited; Adobe Acrobat may not find a video pinned to a page; and a script that never ends can freeze the window | 🟡 |
+| Scripts, buttons and page-open actions in PDFs. Runs page-open actions, push buttons, links and form calculations (pdf.js script engine, loaded only when needed). Settings: all PDFs (default since 0.6.0), only PDFs saved on this PC (others ask first), or off. Scripts run in a background worker: one that never ends is stopped after a few seconds and never freezes the window, messages come one at a time with a way to stop them, and one that opens page after page is asked about. They cannot read files. They can open a web page by themselves, also with what was typed into a form; a switch, off by default, shows the address and asks first. Make your own: Button tool and "When this page opens…" (play a video or voice note, go to a page, open a link, show a message, or a hand-written script). Form totals, trust and blocking are tested. Once saved and reopened, a button can be pressed but no longer edited; Adobe Acrobat may not find a video pinned to a page; and a script that never ends can freeze the window | 🟡 |
 | Preflight and PDF/X print production | ⬜ |
 | PDF portfolios | ⬜ |
 | Certificate-based encryption | ⬜ |
@@ -334,20 +352,24 @@ Adobe's own matrix could not be fully read, so treat this list as close, not exh
 | Interface never freezes on heavy work | Longest pause 7 ms during repeated theme conversion. 4K screenshot converts in about 70 ms | ✅ |
 | Opening and closing returns memory | Memory did not grow over 12 open and close cycles | ✅ |
 | Damaged files give a message, not a crash | Empty, fake and cut-off PDFs refused. Scrambled PDF repaired and opened | ✅ |
-| Saved output is checked before replacing a file | Reopened, page count compared, and up to 3 pages (20 if the file looks damaged) compared with what was on screen | ✅ |
+| Saved output is checked before replacing a file | Reopened, page count compared, and 4 pages (20 if the file looks damaged), edited ones first, compared with the original without what was added on top. A difference is checked again against a freshly opened original, so a stale screen picture is no longer a reason to refuse a good file | ✅ |
+| A save always keeps the real content | If the normal way does not work, the page engine writes a clean copy with the real text and pictures and the save uses that, offered as Save as with the reason shown. The original stays as it is. Pictures of pages are never made unless "Save as pictures when nothing else works" is turned on in Settings (off, marked not recommended), and then only into a separate file. Since 2026-12-30, after a lecture became 67 pictures and 19 MB | ✅ |
+| Other programs may touch an open file | Its bytes are kept in memory from the moment it opens (files over 48 MB: from the first edit), so a file that another program rewrites, moves or deletes still saves. If the version on disk really changed, saving asks first: Save as, Replace or Cancel | ✅ |
 | Real-world PDFs | 1,055 odd and broken PDFs from the PDF.js test collection: 0 crashes, 0 hangs. 1,038 went through open, edit, save, reopen and compare. 11 need a password, 5 refused as broken, 1 page cannot be drawn. That full run was before the last two small fixes, which were rechecked on 15 of the files | ✅ |
 | Files the save engine cannot read | Saved as page pictures with searchable text, and a note. Links, forms and bookmarks from the original are not kept | 🟡 |
 | Failed save loses nothing | Tested by forcing a save to fail. Work stays safe, and it offers another place | ✅ |
 | Work is recovered after a crash | Forced a crash in the real exe. The document came back, marked unsaved | ✅ |
 | Engine crash is survived | Window stays open and reloads | ✅ |
-| Crash log | `%LOCALAPPDATA%\PDFy\pdfy.log`: page errors, engine crashes with memory at the time, failed starts, sessions that did not close normally with Windows' own crash note. Under 1 MB on disk; crash dumps kept to the newest 4 | ✅ real exe |
+| Error log | `logs\meletiq.log` beside the installed program (`%LOCALAPPDATA%\MeletiqPDF\logs`), outside the folder updates replace: errors and warnings in the page and its background workers, failed saves with the reason, how long each save took, engine crashes with memory at the time, a window that stops responding for 8 seconds, failed starts, and sessions that did not close normally with Windows' own crash note. Each error is written once in full with the last commands used, then counted. No document names or text. Under 4 MB on disk; crash dumps kept to the newest 4. Settings, General and help, opens the folder | ✅ real exe |
 | Closing asks about unsaved work | Tested in the real exe | ✅ |
+| Save all when several unsaved documents close | One answer saves every document that is closing, one after another. A cancelled chooser, a failed save or a newer edit stops the closing. Checked by command-line tests, not yet in the app window | 🔵 |
 
 **Honest numbers on size and memory**
 
 - The app folder is about 49 MB. 23 MB of that is the offline dictionary and 2 MB the equation engine, both loaded only when used. It uses the WebView2 engine already in Windows 11.
 - Memory for all of PDFy's processes together, not counting memory shared with Windows and other apps: 117 MB with nothing open, 160 MB with a normal document, 393 MB at peak with a 144 MB file, back to 150 MB after closing it.
-- The app draws without the graphics card, which cut memory by about 40%. Scrolling stays above 60 frames a second: 165 normally, 123 in night mode, 80 zoomed to 300%. Measured on this PC.
+- Settings, "Scrolling and speed", has a switch for each part of this: Sharp, fast pages (on), Fast night and sepia (on), and Use the graphics card (off, takes effect at the next start).
+- The app normally draws without the graphics card, which saves a lot of memory: 314 MB against 1,162 MB with a 67-page lecture of full-page pictures (2026-12-30). It follows the screen's refresh rate, 165 Hz here. In a full-size window it averages 155 frames a second in normal scrolling, 145 in night mode, 147 in sepia and 141 at 300% zoom. Before pages sat on whole screen pixels and night and sepia were painted once per page (2026-12-30), the same file gave 112 to 122, 44, 38 and about 120. With the graphics card on it held 162 to 165, and 152 in very fast scrolling.
 - A fully native app would use less memory, but this was the way to get this many features tested in reasonable time.
 
 ---

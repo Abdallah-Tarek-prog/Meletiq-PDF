@@ -758,7 +758,7 @@ await test('PDF to Word keeps tables, pictures and reading order', async () => {
   return `${docx.size} bytes`;
 });
 
-await test('A file the save engine cannot read is rebuilt, and nothing is lost', async () => {
+await test('A file the save engine cannot read is cleaned up and saved with its real content', async () => {
   await closeAll();
   // The page tree is written in a way the save engine refuses, yet the viewer reads it fine.
   const base = await (await fx('normal.pdf')).arrayBuffer();
@@ -771,7 +771,8 @@ await test('A file the save engine cannot read is rebuilt, and nothing is lost',
   s.addAnnots(s.pages[0], [{ id: 'keep', kind: 'rect', rect: [100, 100, 200, 200], color: '#ff0000', opacity: 1, width: 2 }]);
   const { blob, warnings } = await A.buildFile(s);
   delete src.pdf.numPages;
-  ok(warnings.some(w => w.includes('internal damage')), `tells the user: ${warnings}`);
+  ok(warnings.some(w => w.includes('cleaned up')), `tells the user: ${warnings}`);
+  ok(blob.size < base.byteLength * 3, `the file must not grow: ${blob.size}`);
   const r = await reopen(blob);
   eq(r.pdf.numPages, real, 'all pages');
   ok((await pageWords(r.pdf, 3)).includes('needle4'), 'text stays searchable');

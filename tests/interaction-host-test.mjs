@@ -17,7 +17,7 @@ const ungranted = join(profile, 'not-opened-in-pdfy.pdf');
 copyFileSync(join(root, 'tests', 'fixtures', 'normal.pdf'), ungranted);
 const port = 9339;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const exe = resolve(process.env.PDFY_INPUT_EXE ?? join(root, 'app', 'PDFy.exe'));
+const exe = resolve(process.env.PDFY_INPUT_EXE ?? join(root, 'app', 'Meletiq PDF.exe'));
 const launched = spawnSync('powershell', ['-NoProfile', '-Command',
   'Start-Process -FilePath $env:PDFY_INPUT_EXE -ArgumentList (\'"\' + $env:PDFY_INPUT_SAMPLE + \'"\') -WindowStyle Hidden -PassThru | Select-Object -ExpandProperty Id',
 ], { encoding: 'utf8', windowsHide: true, env: { ...process.env, PDFY_INPUT_EXE: exe,

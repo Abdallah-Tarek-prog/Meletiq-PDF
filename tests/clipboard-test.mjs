@@ -1,4 +1,4 @@
-// Real Ctrl+V from the real Windows clipboard, in the real PDFy.exe. Saves the clipboard first and puts
+// Real Ctrl+V from the real Windows clipboard, in the real Meletiq PDF.exe. Saves the clipboard first and puts
 // it back afterwards.
 import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const exe = process.env.PDFY_EXE ?? join(root, 'app', 'PDFy.exe');
+const exe = process.env.PDFY_EXE ?? join(root, 'app', 'Meletiq PDF.exe');
 const PORT = 9335;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const work = mkdtempSync(join(tmpdir(), 'pdfy-clip-'));
@@ -68,13 +68,13 @@ try {
   setPicture();
   await press();
   await wait(1500);
-  let state = await evaluate(`({ tabs: __pdfy.sessions.map(s => s.name), annots: __pdfy.session?.pages[0].annots.map(a => a.kind), dark: __pdfy.session?.pages[0].annots[0]?.image?.analysis?.isDark, width: __pdfy.session?.pages[0].annots[0]?.image?.width, bar: document.querySelector('.image-bar')?.style.display })`);
+  let state = await evaluate(`({ tabs: __pdfy.sessions.map(s => s.name), annots: __pdfy.session?.pages[0].annots.map(a => a.kind), dark: __pdfy.session?.pages[0].annots[0]?.image?.analysis?.isDark, width: __pdfy.session?.pages[0].annots[0]?.image?.width, bar: !!document.querySelector(':is(.image-bar, .style-bar) .seg-btn')?.offsetWidth })`);
   check('Ctrl+V places the picture in the open document', state.tabs?.length === 1 && state.annots?.[0] === 'image', JSON.stringify(state));
   check('The pasted picture is the right size and seen as dark', state.width === 640 && state.dark === true);
-  check('The theme bar appears', state.bar === 'flex');
+  check('The theme controls appear', state.bar === true);
 
   // Convert through the real button.
-  await evaluate(`[...document.querySelectorAll('.image-bar .seg-btn')].find(b => b.textContent === 'Light').click()`);
+  await evaluate(`[...document.querySelectorAll(':is(.image-bar, .style-bar) .seg-btn')].find(b => b.textContent === 'Light').click()`);
   await wait(900);
   state = await evaluate(`(async () => {
     const a = __pdfy.session.pages[0].annots[0];

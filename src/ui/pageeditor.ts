@@ -277,7 +277,7 @@ export class PageEditor {
     }
   }
 
-  private indexOf(page: PageRef) { return this.app.session?.pages.indexOf(page) ?? -1; }
+  private indexOf(page: PageRef) { return this.app.session?.indexOfPage(page) ?? -1; }
 
   private makeCell(page: PageRef): HTMLElement {
     const check = h('input', { type: 'checkbox', class: 'pe-check', 'aria-label': 'Select this page' });

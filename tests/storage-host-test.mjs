@@ -21,7 +21,7 @@ const wait = ms => new Promise(r => setTimeout(r, ms));
 const launched = spawnSync('powershell', ['-NoProfile', '-Command',
   'Start-Process -FilePath $env:PDFY_STORAGE_EXE -ArgumentList (\'"\' + $env:PDFY_STORAGE_SAMPLE + \'"\') -WindowStyle Hidden -PassThru | Select-Object -ExpandProperty Id',
 ], { encoding: 'utf8', windowsHide: true, env: { ...process.env,
-  PDFY_STORAGE_EXE: process.env.PDFY_STORAGE_EXE ?? join(root, 'app', 'PDFy.exe'), PDFY_STORAGE_SAMPLE: sample, PDFY_DEV: '1', PDFY_DEBUG_PORT: String(port), PDFY_TEST_DATA_DIR: profile } });
+  PDFY_STORAGE_EXE: process.env.PDFY_STORAGE_EXE ?? join(root, 'app', 'Meletiq PDF.exe'), PDFY_STORAGE_SAMPLE: sample, PDFY_DEV: '1', PDFY_DEBUG_PORT: String(port), PDFY_TEST_DATA_DIR: profile } });
 if (launched.status !== 0) throw new Error(launched.stderr || 'Could not launch the isolated app');
 const pid = Number(launched.stdout.trim());
 if (!Number.isInteger(pid) || pid <= 0) throw new Error('The test app did not return a PID');

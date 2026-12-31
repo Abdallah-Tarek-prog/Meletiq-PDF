@@ -16,13 +16,13 @@ const install = mkdtempSync(join(root, 'tests/output/update-e2e-'));
 const release = join(root, `tests/output/release-${version}/payload`);
 cpSync(release, install, { recursive: true });
 const baseline = dirname(process.env.PDFY_OLD_EXE);
-for (const name of ['PDFy.exe','Meletiq.ico','WebView2Loader.dll','runtimes','web','release.json']) {
+for (const name of ['Meletiq PDF.exe','Meletiq.ico','WebView2Loader.dll','runtimes','web','release.json']) {
   const source = join(baseline,name); if (existsSync(source)) cpSync(source,join(install,name),{recursive:true});
 }
-copyFileSync(process.env.PDFY_OLD_EXE, join(install, 'PDFy.exe'));
+copyFileSync(process.env.PDFY_OLD_EXE, join(install, 'Meletiq PDF.exe'));
 writeFileSync(join(install, 'owner-document.pdf'), 'owner document marker');
 const hash = path => createHash('sha256').update(readFileSync(path)).digest('hex');
-const oldHash = hash(join(install, 'PDFy.exe'));
+const oldHash = hash(join(install, 'Meletiq PDF.exe'));
 const port = 9347;
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let passed = 0, child, page;
@@ -72,7 +72,7 @@ async function until(expression, timeout = 15000) {
   return false;
 }
 try {
-  child = spawn(join(install, 'PDFy.exe'), [], { env: { ...process.env, PDFY_DEV: '1', PDFY_TEST_DATA_DIR: profile, PDFY_DEBUG_PORT: String(port) }, stdio: 'ignore', windowsHide: true });
+  child = spawn(join(install, 'Meletiq PDF.exe'), [], { env: { ...process.env, PDFY_DEV: '1', PDFY_TEST_DATA_DIR: profile, PDFY_DEBUG_PORT: String(port) }, stdio: 'ignore', windowsHide: true });
   page = await connect();
   check(await page.eval(`window.__updateState.currentVersion !== ${JSON.stringify(version)}`), 'Baseline app has an older version');
   check(true, 'Older installed app starts with an isolated profile');
@@ -88,11 +88,11 @@ try {
   check(await until(`document.querySelector('.overlay-bg')?.textContent.includes('Save your changes')`), 'A canceled update can be retried');
   await page.eval(`[...document.querySelectorAll('.dialog-foot button')].find(b => b.textContent === "Don't save").click(); 1`);
   page.ws.close(); page = await connect(version);
-  check(hash(join(install, 'PDFy.exe')) === hash(join(release, 'PDFy.exe')), 'Updater installs the published native executable and restarts');
+  check(hash(join(install, 'Meletiq PDF.exe')) === hash(join(release, 'Meletiq PDF.exe')), 'Updater installs the published native executable and restarts');
   await page.eval(`window.__pdfy.newDocument(); 1`);
   if (!await until(`window.__pdfy.viewer.views.has(window.__pdfy.session.pages[0].id)`)) throw new Error('The new document page did not finish loading');
   check(await page.eval(`(() => { const a=window.__pdfy,s=a.session; a.setMode('edit'); a.tools.setTool('markdown'); a.tools.openEditor(a.viewer.views.get(s.pages[0].id),{...a.tools.base('text','markdown'),rect:[30,400,330,650],markdown:true,text:''},true); const colour=document.querySelector('.markdown-editor button[aria-label="Text colour"]'); colour?.click(); const found=!!colour && !!document.querySelector('.colour-popover'); document.querySelector('.md-done')?.click(); return found; })()`), 'Fixed Markdown colour palette loads after updating the existing browser profile');
-  check(hash(join(install, '.previous-release/PDFy.exe')) === oldHash, 'Previous native release is retained for rollback');
+  check(hash(join(install, '.previous-release/Meletiq PDF.exe')) === oldHash, 'Previous native release is retained for rollback');
   check(readFileSync(join(install, 'owner-document.pdf'), 'utf8') === 'owner document marker', 'Unrelated documents remain untouched');
   await page.eval(`window.chrome.webview.postMessage({type:'update-check'}); 1`);
   check(await until(`window.__updateState?.message === 'You’re up to date.'`), 'New release correctly reports that it is up to date');
@@ -100,10 +100,10 @@ try {
   console.log(`Passed ${passed} end-to-end updater checks.`);
 } catch (error) {
   console.error(error);
-  const log = join(profile, 'pdfy.log'); if (existsSync(log)) console.error(readFileSync(log, 'utf8').split('\n').slice(-12).join('\n'));
+  const log = join(profile, 'meletiq.log'); if (existsSync(log)) console.error(readFileSync(log, 'utf8').split('\n').slice(-12).join('\n'));
   process.exitCode = 1;
 } finally {
   page?.ws.close();
   if (child && child.exitCode === null) child.kill();
-  execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='PDFy.exe'" | Where-Object { $_.ExecutablePath -eq '${join(install, 'PDFy.exe').replace(/'/g, "''")}' } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }`], { windowsHide: true });
+  execFileSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='Meletiq PDF.exe'" | Where-Object { $_.ExecutablePath -eq '${join(install, 'Meletiq PDF.exe').replace(/'/g, "''")}' } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }`], { windowsHide: true });
 }

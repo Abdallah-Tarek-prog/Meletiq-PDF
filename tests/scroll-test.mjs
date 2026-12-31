@@ -11,7 +11,7 @@ const file = join(root, 'tests', 'output', 'scroll-sample.pdf');
 mkdirSync(join(root, 'tests', 'output'), { recursive: true });
 copyFileSync(join(root, 'tests', 'fixtures', 'huge-3000.pdf'), file);
 
-const child = spawn(join(root, 'app', 'PDFy.exe'), [file], { env: { ...process.env, PDFY_DEBUG_PORT: String(PORT), PDFY_DEV: '1' }, stdio: 'ignore' });
+const child = spawn(join(root, 'app', 'Meletiq PDF.exe'), [file], { env: { ...process.env, PDFY_DEBUG_PORT: String(PORT), PDFY_DEV: '1' }, stdio: 'ignore' });
 try {
   let target;
   for (let i = 0; i < 80 && !target; i++) {

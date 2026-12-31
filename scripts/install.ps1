@@ -5,7 +5,7 @@
 param([switch]$OpenWithOnly)
 
 $ErrorActionPreference = 'Stop'
-$exe = (Resolve-Path (Join-Path $PSScriptRoot '..\app\PDFy.exe')).Path
+$exe = (Resolve-Path (Join-Path $PSScriptRoot '..\app\Meletiq PDF.exe')).Path
 
 if (-not $OpenWithOnly) {
     $shell = New-Object -ComObject WScript.Shell
@@ -31,7 +31,7 @@ New-Item -Path "$classes\PDFy.Document\shell\open\command" -Force | Out-Null
 Set-ItemProperty -Path "$classes\PDFy.Document\shell\open\command" -Name '(default)' -Value "`"$exe`" `"%1`""
 
 # Identify the executable and supported extension for the Open with menu and dialog.
-$application = "$classes\Applications\PDFy.exe"
+$application = "$classes\Applications\Meletiq PDF.exe"
 New-Item -Path "$application\SupportedTypes" -Force | Out-Null
 Set-ItemProperty -Path $application -Name 'FriendlyAppName' -Value 'Meletiq PDF'
 New-ItemProperty -Path "$application\SupportedTypes" -Name '.pdf' -Value '' -PropertyType String -Force | Out-Null
@@ -56,7 +56,7 @@ $legacyRegistration = (Get-Item -LiteralPath 'HKCU:\Software\RegisteredApplicati
 if ($legacyRegistration -eq 'Software\PDFy\Capabilities') {
     Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name 'PDFy'
 }
-$appPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\PDFy.exe'
+$appPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\Meletiq PDF.exe'
 New-Item -Path $appPath -Force | Out-Null
 Set-ItemProperty -Path $appPath -Name '(default)' -Value $exe
 
@@ -65,10 +65,10 @@ $openWith = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.
 if (-not (Test-Path $openWith)) { New-Item -Path $openWith | Out-Null }
 $list = Get-Item -LiteralPath $openWith
 $letters = @($list.GetValueNames() | Where-Object { $_ -cmatch '^[a-z]$' })
-$slot = $letters | Where-Object { $list.GetValue($_) -ieq 'PDFy.exe' } | Select-Object -First 1
+$slot = $letters | Where-Object { $list.GetValue($_) -ieq 'Meletiq PDF.exe' } | Select-Object -First 1
 if (-not $slot) { $slot = [char[]]'abcdefghijklmnopqrstuvwxyz' | ForEach-Object { [string]$_ } | Where-Object { $_ -notin $letters } | Select-Object -First 1 }
 if ($slot) {
-    Set-ItemProperty -Path $openWith -Name $slot -Value 'PDFy.exe'
+    Set-ItemProperty -Path $openWith -Name $slot -Value 'Meletiq PDF.exe'
     Set-ItemProperty -Path $openWith -Name 'MRUList' -Value ($slot + ([string]$list.GetValue('MRUList')).Replace($slot, ''))
 }
 

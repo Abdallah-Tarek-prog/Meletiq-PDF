@@ -19,7 +19,7 @@ await test('Zoom: 10,000 pages at 64x, recenter, go-to, history and restored log
   ok(v.scale===64&&v.current===5000,'Long document reduced zoom or lost navigation');ok(v.sizer.offsetHeight<=4_000_000,'Native scroll extent unbounded');
   const top=v.logicalTop();v.scroller.scrollTop+=1_200_000;await wait(100);ok(Math.abs(v.logicalTop()-top-1_200_000)<2,'Recentring jumped logical position');
   const saved=v.viewState();v.goTo(900);await wait(60);v.restoreView(saved);await wait(100);ok(Math.abs(v.logicalTop()-saved.top)<2&&v.scale===64,'Deep reading state was lost');
-  v.goTo(900);v.goTo(5000);v.back();await wait(100);ok(v.current===900,'History lost the logical page');
+  v.goTo(900);s.visits.read(s.pages[900].id,0);v.goTo(5000);v.back();await wait(100);ok(v.current===900,'History lost the logical page');
   const pages=[...v.views.values()];ok(pages.length<=3,'Too many high-zoom pages mounted');ok(pages.some(p=>p.canvas&&p.renderedAt===64),'High zoom never rendered');
   const pixels=pages.reduce((n,p)=>n+(p.canvas?.width??0)*(p.canvas?.height??0)+(p.detail?.width??0)*(p.detail?.height??0),0);ok(pixels<30_000_000,'Canvas memory exceeded 30 MP');
 });
@@ -28,6 +28,27 @@ await test('Zoom: Ctrl+wheel and percentage render 256x and 1000x; smoothing off
   v.scroller.dispatchEvent(new WheelEvent('wheel',{ctrlKey:true,deltaY:-100,clientX:r.left+200,clientY:r.top+150,bubbles:true,cancelable:true}));ok(v.zoomScale>256&&v.sizer.style.transform,'Wheel did not preview above old limit');v.finishZoom();
   app.zoomInput.value='100000%';app.zoomInput.dispatchEvent(new Event('change'));await wait(600);ok(v.scale===1000&&[...v.views.values()].some(p=>p.detail?.width),'1000x sharp viewport missing');
   B.saveSettings({smootherZoom:false});v.setScale(1);v.goTo(3);await wait(400);ok(v.views.size>=2,'Disabling smoother zoom disabled neighbour caching');
+});
+await test('Low-memory rendering updates open pages and restores sharp detail when disabled', async () => {
+  const session = await doc();
+  const viewer = app.viewer;
+  viewer.setScale(10);
+  viewer.goTo(1);
+  const view = await until(() => {
+    const current = viewer.views.get(session.pages[1].id);
+    return current?.detail && current;
+  }, 'sharp detail at high zoom');
+  const detail = view.detail;
+  const basePixels = view.canvas.width * view.canvas.height;
+  try {
+    B.saveSettings({ lowMemoryRendering: true });
+    await until(() => view.canvas && view.canvas.width * view.canvas.height <= 3_000_000, 'smaller page canvas');
+    ok(view.canvas.width * view.canvas.height < basePixels, 'Page canvas did not shrink');
+    ok(!view.detail && detail.width === 0 && detail.height === 0, 'Old detail canvas retained its backing store');
+  } finally {
+    B.saveSettings({ lowMemoryRendering: false });
+  }
+  await until(() => view.detail?.width, 'restored sharp detail');
 });
 await test('Paste: converted pages, facing right page, text and objects use the pointer page without scrolling',async()=>{
   const s=await doc();await A.convertPages(s,s.pages,'dark','neutral',()=>true);app.viewer.setLayout('facing');app.viewer.setScale(.65);app.viewer.goTo(4);await wait(350);

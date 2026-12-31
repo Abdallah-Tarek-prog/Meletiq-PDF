@@ -125,18 +125,28 @@ export async function recordVideo(): Promise<{ blob: Blob; seconds: number } | n
 let open: { close(): void } | null = null;
 export function closeVideoPlayer() { open?.close(); }
 
-/** A floating player beside the note: the video with its own controls, save a copy, delete. */
-export function showVideoPlayer(blob: Blob, title: string, at: { x: number; y: number }, actions: { save(): void; remove(): void }) {
+export interface VideoActions {
+  save?(): void;
+  remove?(): void;
+  /** For a video linked to the page rather than pinned in the PDF. That player stays while you work on the page. */
+  change?(): void;
+  /** The player closed, whatever closed it. */
+  closed?(): void;
+}
+
+/** A floating player beside the note: the video with its own controls, save a copy, delete. Returns how to close it. */
+export function showVideoPlayer(blob: Blob, title: string, at: { x: number; y: number }, actions: VideoActions): () => void {
   open?.close();
   const url = URL.createObjectURL(blob);
-  const video = h('video', { controls: true, src: url, playsInline: true, autoplay: true });
+  const video = h('video', { controls: true, src: url, playsInline: true });
   const card = h('div', { class: 'video-player', role: 'dialog', 'aria-label': title },
     h('div', { class: 'vp-head' }, icon('video', 14), h('span', { class: 'vp-title' }, title),
       h('button', { class: 'icon-btn small', title: 'Close', 'aria-label': 'Close', onclick: () => close() }, icon('close', 13))),
     video,
     h('div', { class: 'vp-row vp-tools' },
-      h('button', { class: 'btn small', onclick: () => actions.save() }, 'Save a copy'),
-      h('button', { class: 'btn small danger', onclick: () => { close(); actions.remove(); } }, 'Delete')));
+      actions.change ? h('button', { class: 'btn small', onclick: () => { close(); actions.change?.(); } }, 'Change video…') : null,
+      actions.save ? h('button', { class: 'btn small', onclick: () => actions.save?.() }, 'Save a copy') : null,
+      actions.remove ? h('button', { class: 'btn small danger', onclick: () => { close(); actions.remove?.(); } }, 'Delete') : null));
   document.body.append(card);
   const place = () => {
     const r = card.getBoundingClientRect();
@@ -145,10 +155,29 @@ export function showVideoPlayer(blob: Blob, title: string, at: { x: number; y: n
   };
   place();
   video.addEventListener('loadedmetadata', place, { once: true });
-  video.addEventListener('error', () => toast('This video could not be played here. Use Save a copy to open it in another player.', 'error'), { once: true });
+  video.addEventListener('error', () => toast(actions.change ? 'This video could not be played here. Choose an MP4 or WebM copy of it instead.' : 'This video could not be played here. Use Save a copy to open it in another player.', 'error'), { once: true });
 
-  const away = (e: PointerEvent) => { if (!card.contains(e.target as Node)) close(); };
-  const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+  // Before the first click or key press in the app, the engine only lets a video start silently. That
+  // first press then brings the sound, unless it is on the player, whose own controls decide.
+  let silent = false;
+  const sound = () => { if (silent && navigator.userActivation?.hasBeenActive) { silent = false; video.muted = false; } };
+  video.play().catch(err => {
+    if ((err as Error).name !== 'NotAllowedError' || !card.isConnected) return;
+    silent = video.muted = true;
+    return video.play();
+  }).catch(() => { /* It can still be started by hand. */ });
+
+  const away = (e: PointerEvent) => {
+    if (card.contains(e.target as Node)) silent = false;
+    else if (actions.change) sound();
+    else close();
+  };
+  const key = (e: KeyboardEvent) => {
+    sound();
+    // A window opened over a video that stays takes Escape first.
+    if (e.key !== 'Escape' || (actions.change && document.querySelector('.overlay-bg'))) return;
+    e.stopPropagation(); close();
+  };
   function close() {
     video.pause();
     video.removeAttribute('src');
@@ -158,7 +187,13 @@ export function showVideoPlayer(blob: Blob, title: string, at: { x: number; y: n
     document.removeEventListener('pointerdown', away, true);
     document.removeEventListener('keydown', key, true);
     if (open?.close === close) open = null;
+    actions.closed?.();
   }
   open = { close };
-  setTimeout(() => { document.addEventListener('pointerdown', away, true); document.addEventListener('keydown', key, true); }, 0);
+  setTimeout(() => {
+    if (!card.isConnected) return; // Closed already.
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('keydown', key, true);
+  }, 0);
+  return close;
 }

@@ -17,11 +17,13 @@ try {
         if (Test-Path -LiteralPath $resolved) { Remove-Item -LiteralPath $resolved -Recurse -Force }
     }
     New-Item -ItemType Directory -Path $payload -Force | Out-Null
+    & (Join-Path $PSScriptRoot 'get-voice-engine.ps1')
     npm run build
     if ($LASTEXITCODE) { throw 'Web build failed' }
     dotnet publish host/PDFy.Host.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=none -o $native
     if ($LASTEXITCODE) { throw 'Windows build failed' }
-    foreach ($name in @('PDFy.exe','Meletiq.ico','WebView2Loader.dll','runtimes')) {
+    $appExe = 'Meletiq PDF.exe'
+    foreach ($name in @($appExe,'Meletiq.ico','WebView2Loader.dll','runtimes')) {
         Copy-Item -LiteralPath (Join-Path $native $name) -Destination $payload -Recurse
     }
     Copy-Item -LiteralPath (Join-Path $repoRoot 'dist') -Destination (Join-Path $payload 'web') -Recurse
@@ -37,7 +39,7 @@ try {
     Write-Host "Release v${version}: $([math]::Round($size/1MB,1)) MB, $($files.Count) verified app files"
     # Package the same payload separately; the app's own updater continues to use the zip.
     vpk pack --packId MeletiqPDF --packVersion $version --packDir $payload `
-        --packTitle 'Meletiq PDF' --packAuthors 'Abdallah Tarek' --mainExe PDFy.exe `
+        --packTitle 'Meletiq PDF' --packAuthors 'Abdallah Tarek' --mainExe $appExe `
         --icon (Join-Path $repoRoot 'host/pdfy.ico') --runtime win-x64 `
         --framework 'net10.0-x64-desktop,webview2' --shortcuts StartMenuRoot --aumid Meletiq.PDF `
         --skipVeloAppCheck --noPortable --noDefaultExclude --exclude '^$' --delta None `

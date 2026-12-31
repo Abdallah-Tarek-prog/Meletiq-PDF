@@ -92,7 +92,7 @@ export class Study {
     if (target.closest('.sel-handle, .read-layer, .inline-editor, input, textarea, select')) return;
     // With Word lookup on, a double-click is a look-up: the first click's highlight selection is dropped.
     if (this.host.viewer.selectedAnnot()?.annot.kind === 'highlight') { this.host.viewer.select(null); this.host.onSelection(); }
-    if (target.closest('[data-id]') && !target.closest('.k-highlight')) return;
+    if (target.closest('[data-id]:not(.flat, .locked)') && !target.closest('.k-highlight')) return;
     // The double-click itself selected the word: look that up. A long selection is left alone.
     const picked = this.selectedText();
     if (picked) {

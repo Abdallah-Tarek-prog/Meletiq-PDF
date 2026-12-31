@@ -23,7 +23,7 @@ await test('Undo and redo keep reordering independent of later additions', async
   const page = session.blankPage(); session.pages = [page];
   const first = rectangle('first'), second = rectangle('second'), third = rectangle('third');
   session.addAnnots(page, [first, second]); session.clearHistory();
-  session.reorderAnnot(page, first, true);
+  session.restack(page, [first], 'front');
   session.addAnnots(page, [third]);
   session.undo(); session.undo();
   eq(page.annots.map(a => a.id).join(','), 'first,second', 'Undo returns to the original order');

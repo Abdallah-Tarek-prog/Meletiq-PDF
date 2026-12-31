@@ -1,8 +1,9 @@
-// PDFy's crash log, in %LOCALAPPDATA%\PDFy\pdfy.log. It records every kind of failure: errors in the
-// window, errors in the page, engine crashes with the memory in use at the time, starts that fail,
-// and sessions that ended without closing normally. Nothing is kept in memory; each line goes
-// straight to disk. Disk use stays under about 1 MB of log (current + one older file), and the
-// engine's own crash dumps are kept to the newest few.
+// The error log: logs\meletiq.log beside the installed program (%LOCALAPPDATA%\MeletiqPDF\logs), outside the
+// folder that updates replace. It records every kind of failure: errors in the window, errors in the page and its
+// background workers, engine crashes with the memory in use at the time, a window that stops responding, starts
+// that fail, and sessions that ended without closing normally. Nothing is kept in memory; each line goes straight
+// to disk. Disk use stays under about 4 MB (current + one older file), and the engine's own crash dumps are kept
+// to the newest few.
 
 using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
@@ -12,30 +13,59 @@ namespace PDFy;
 
 internal static class CrashLog
 {
-    private const long MaxLogBytes = 512 * 1024;
+    private const long MaxLogBytes = 2 * 1024 * 1024;
     private const int KeepDumps = 4;
     private static readonly object Gate = new();
+    private static readonly Mutex Turn = new(false, @"Local\MeletiqPDF-log");
 
-    private static string LogPath => Path.Combine(Program.DataDir, "pdfy.log");
-    private static string OldLogPath => Path.Combine(Program.DataDir, "pdfy.old.log");
+    internal static readonly string LogDir = FindLogDir();
+    private static string LogPath => Path.Combine(LogDir, "meletiq.log");
+    private static string OldLogPath => Path.Combine(LogDir, "meletiq.old.log");
+
+    /// <summary>Beside the program. A test copy logs to its own data folder, and so does a program folder that cannot be written.</summary>
+    private static string FindLogDir()
+    {
+        if (Environment.GetEnvironmentVariable("PDFY_DEV") == "1") return Program.DataDir;
+        try
+        {
+            var here = new DirectoryInfo(AppContext.BaseDirectory);
+            // The installer keeps the program in "current" and swaps that folder on every update.
+            var root = here.Name.Equals("current", StringComparison.OrdinalIgnoreCase) && here.Parent is { } up ? up : here;
+            var dir = Directory.CreateDirectory(Path.Combine(root.FullName, "logs")).FullName;
+            var probe = Path.Combine(dir, $"{Environment.ProcessId}.tmp");
+            File.WriteAllText(probe, "");
+            File.Delete(probe);
+            // What was logged before 2026-12-30 comes along, once. Another copy starting at the same moment may do it first.
+            var before = Path.Combine(Program.DataDir, "pdfy.log");
+            try { if (File.Exists(before) && !File.Exists(Path.Combine(dir, "meletiq.log"))) File.Copy(before, Path.Combine(dir, "meletiq.log")); }
+            catch (IOException) { }
+            return dir;
+        }
+        catch { return Program.DataDir; }
+    }
     private static string MarkerPath => Path.Combine(Program.DataDir, "session.open");
 
     public static void Write(string message)
     {
         lock (Gate)
         {
+            // The agent connector is a second copy of this program and may be writing too, so they take turns.
+            var mine = false;
             try
             {
-                Directory.CreateDirectory(Program.DataDir);
+                try { mine = Turn.WaitOne(1000); } catch (AbandonedMutexException) { mine = true; }
+                Directory.CreateDirectory(LogDir);
                 // When full, the log moves aside instead of being wiped, so the lines just before a crash survive.
                 var info = new FileInfo(LogPath);
                 if (info.Exists && info.Length > MaxLogBytes) File.Move(LogPath, OldLogPath, overwrite: true);
-                File.AppendAllText(LogPath, $"{DateTime.Now:s} {message}{Environment.NewLine}");
+                var line = System.Text.Encoding.UTF8.GetBytes($"{DateTime.Now:s} {message}{Environment.NewLine}");
+                using (var file = new FileStream(LogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)) file.Write(line);
             }
             catch
             {
                 // Logging must never be the thing that fails.
             }
+            finally { if (mine) Turn.ReleaseMutex(); }
         }
     }
 
@@ -61,6 +91,34 @@ internal static class CrashLog
         {
             Write("Session start note: " + e.Message);
         }
+    }
+
+    /// <summary>
+    /// Notes when the window stops answering, and when it comes back. Counted in rounds of about a second rather
+    /// than by the clock, so a computer that was asleep does not look like a frozen window.
+    /// </summary>
+    public static void WatchWindow(Control window)
+    {
+        var answered = 0;
+        var watcher = new Thread(() =>
+        {
+            var waiting = 0;
+            while (!window.IsDisposed)
+            {
+                Interlocked.Exchange(ref answered, 0);
+                try { window.BeginInvoke(() => Interlocked.Exchange(ref answered, 1)); } catch { return; }
+                do
+                {
+                    Thread.Sleep(1000);
+                    if (Volatile.Read(ref answered) == 1) break;
+                    if (++waiting == 8) Write($"The window has not responded for 8 seconds. {SystemMemory()}");
+                } while (!window.IsDisposed);
+                if (waiting >= 8) Write($"The window responds again after about {waiting} seconds.");
+                waiting = 0;
+                Thread.Sleep(2000);
+            }
+        }) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "Window watch" };
+        watcher.Start();
     }
 
     public static void SessionEnded()
@@ -142,7 +200,8 @@ internal static class CrashLog
                 using (record)
                 {
                     var text = record.FormatDescription() ?? "";
-                    if (!text.Contains("PDFy.exe", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (!text.Contains(UpdatePackage.ExecutableName, StringComparison.OrdinalIgnoreCase) &&
+                        !text.Contains(UpdatePackage.LegacyExecutableName, StringComparison.OrdinalIgnoreCase)) continue;
                     found++;
                     var brief = string.Join(" | ", text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).Take(8));
                     Write($"Windows crash note ({record.TimeCreated:s}): {Trim(brief, 1500)}");

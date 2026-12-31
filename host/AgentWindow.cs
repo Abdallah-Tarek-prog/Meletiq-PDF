@@ -33,7 +33,7 @@ internal sealed partial class MainForm
                     if (!AgentMcp.Tools().Any(t => t?["name"]?.ToString() == tool)) throw new InvalidOperationException("Unknown tool: " + tool);
                     var args = request["args"] as JsonObject ?? throw new InvalidOperationException("arguments must be an object.");
                     var handles = new List<object>();
-                    if (tool is "pin_file" or "open_document")
+                    if (tool is "pin_file" or "open_document" or "add_image" or "add_video" || (tool is "insert_excalidraw" or "add_figures" or "add_lesson" or "update_lesson") && args.ContainsKey("path"))
                     {
                         var path = args["path"]?.GetValue<string>() ?? "";
                         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.StartsWith("//")) throw new InvalidOperationException("Use a full local disk path, not a network path.");
@@ -41,9 +41,21 @@ internal sealed partial class MainForm
                         var info = new FileInfo(path);
                         if (!info.Exists) throw new FileNotFoundException("File not found: " + path);
                         if (tool == "open_document" && !Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("open_document accepts PDF files only.");
+                        if (tool == "add_image" && (info.Length > 20 * 1024 * 1024 ||
+                            Path.GetExtension(path).ToLowerInvariant() is not (".png" or ".jpg" or ".jpeg")))
+                            throw new InvalidOperationException("Use a PNG or JPEG up to 20 MB.");
+                        if (tool == "insert_excalidraw" && (info.Length > 20 * 1024 * 1024 || !Path.GetExtension(path).Equals(".excalidraw", StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidOperationException("Use an .excalidraw file up to 20 MB.");
+                        if (tool == "add_figures" && (info.Length > 20 * 1024 * 1024 || !Path.GetExtension(path).Equals(".excalidrawlib", StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidOperationException("Use an .excalidrawlib file up to 20 MB.");
+                        if (tool is "add_lesson" or "update_lesson" && (info.Length > 20 * 1024 * 1024 || !path.EndsWith(".lesson.json", StringComparison.OrdinalIgnoreCase)))
+                            throw new InvalidOperationException("Use a .lesson.json file up to 20 MB.");
+                        if (tool == "add_video" && (info.Length > 100 * 1024 * 1024 ||
+                            Path.GetExtension(path).ToLowerInvariant() is not (".mp4" or ".m4v" or ".mov" or ".webm")))
+                            throw new InvalidOperationException("Use an MP4, MOV or WebM video up to 100 MB.");
                         if (tool == "pin_file" && info.Length > 50 * 1024 * 1024) throw new InvalidOperationException("Pinned files are limited to 50 MB per call.");
                         handles.Add((_env ?? throw new InvalidOperationException("The engine is not ready.")).CreateWebFileSystemFileHandle(path,
-                            tool == "pin_file" ? CoreWebView2FileSystemHandlePermission.ReadOnly : CoreWebView2FileSystemHandlePermission.ReadWrite));
+                            tool == "open_document" ? CoreWebView2FileSystemHandlePermission.ReadWrite : CoreWebView2FileSystemHandlePermission.ReadOnly));
                         if (tool == "open_document") RememberKnownFile(path);
                     }
                     string id = Guid.NewGuid().ToString("N");

@@ -3,18 +3,18 @@
 Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Meletiq PDF.lnk" -ErrorAction SilentlyContinue
 Remove-Item "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\PDFy.lnk" -ErrorAction SilentlyContinue
 Remove-Item 'HKCU:\Software\Classes\PDFy.Document' -Recurse -ErrorAction SilentlyContinue
-Remove-Item 'HKCU:\Software\Classes\Applications\PDFy.exe' -Recurse -ErrorAction SilentlyContinue
+Remove-Item 'HKCU:\Software\Classes\Applications\Meletiq PDF.exe' -Recurse -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path 'HKCU:\Software\Classes\.pdf\OpenWithProgids' -Name 'PDFy.Document' -ErrorAction SilentlyContinue
 Remove-Item 'HKCU:\Software\PDFy\Capabilities' -Recurse -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name 'PDFy' -ErrorAction SilentlyContinue
 Remove-ItemProperty -Path 'HKCU:\Software\RegisteredApplications' -Name 'Meletiq PDF' -ErrorAction SilentlyContinue
-Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\PDFy.exe' -Recurse -ErrorAction SilentlyContinue
+Remove-Item 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\Meletiq PDF.exe' -Recurse -ErrorAction SilentlyContinue
 $openWith = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\OpenWithList'
 if (Test-Path $openWith) {
     $list = Get-Item -LiteralPath $openWith
     $mru = [string]$list.GetValue('MRUList')
     foreach ($slot in $list.GetValueNames()) {
-        if ($slot -cmatch '^[a-z]$' -and $list.GetValue($slot) -ieq 'PDFy.exe') {
+        if ($slot -cmatch '^[a-z]$' -and $list.GetValue($slot) -ieq 'Meletiq PDF.exe') {
             Remove-ItemProperty -Path $openWith -Name $slot
             $mru = $mru.Replace($slot, '')
         }

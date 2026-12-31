@@ -1,0 +1,71 @@
+{
+ "made": "2026-12-29T04:41:09.893Z",
+ "baseline": {
+  "files": 231,
+  "hash": "3a9e7c60ec510febad62d5ae7f04d347fba2376c317e9ce3e0cc4a994f9ab704",
+  "libraries": 230,
+  "figures": 4096,
+  "indexSha256": "3359147ce8e21999a2e7bdc82d4d7fd7e2f00f1e54bfe13177654b2dee91b6e7"
+ },
+ "official": {
+  "index": "https://raw.githubusercontent.com/excalidraw/excalidraw-libraries/main/libraries.json",
+  "indexSha256": "3ba8e558609497a97301bb7427264922c950346cbcda3bf0cd21dbbcf925239e",
+  "listed": 232,
+  "fetched": 232,
+  "failed": []
+ },
+ "skipped": {
+  "same": 4095,
+  "recoloured": 2,
+  "unusable": {
+   "Nothing of this figure can be seen on white paper.": 1
+  }
+ },
+ "added": [
+  {
+   "id": "meletiq-backend-architecture",
+   "title": "Backend Architecture",
+   "authors": [
+    "Meletiq PDF"
+   ],
+   "source": null,
+   "updated": null,
+   "license": "Original work made for Meletiq PDF",
+   "of": 69,
+   "count": 69
+  },
+  {
+   "id": "datavizfairy-dashboard-charts",
+   "title": "Dashboard Charts",
+   "authors": [
+    "datavizfairy"
+   ],
+   "source": "https://raw.githubusercontent.com/excalidraw/excalidraw-libraries/main/libraries/datavizfairy/dashboard-charts.excalidrawlib",
+   "sourceSha256": "37ad72e225dde87a33090370698453fb11d533460e3b3ad7c438bcbfc82d1657",
+   "updated": "2026-05-31",
+   "license": "MIT",
+   "of": 53,
+   "count": 51
+  },
+  {
+   "id": "timothygalvin-excalidraw-archimate-template",
+   "title": "Excalidraw Archimate Template",
+   "authors": [
+    "Timothy Galvin"
+   ],
+   "source": "https://raw.githubusercontent.com/excalidraw/excalidraw-libraries/main/libraries/timothygalvin/excalidraw-archimate-template.excalidrawlib",
+   "sourceSha256": "d5cca74a608fdc7f9685d111a7776fb484fb4db05dbb373b6f818fbb63e43bc5",
+   "updated": "2026-07-13",
+   "license": "MIT",
+   "of": 38,
+   "count": 38
+  }
+ ],
+ "files": {
+  "meletiq-backend-architecture.bin": "3971fc9a980fd00535baabd648898a85fa30a239e8e5ae1d57f41adc361de600",
+  "datavizfairy-dashboard-charts.bin": "6ccecbb14f70d5395c8bb6115c1d6a7f9c7cea6f4ca11f3e28fc09fc2be560b3",
+  "timothygalvin-excalidraw-archimate-template.bin": "1a6bed5876c5195d9a0876ef8b0c00fb85d8e54fc63b94940bed5a73eb0a32ad",
+  "index.json": "5c33c0823619247d6f255d5b3845aad1b996dfd89ddb9536b13a8dd4739b99ff",
+  "LICENSE-excalidraw-libraries.txt": "2c73ce6d824e5224dd49cb481291ce1ab5360439b253d9e38d9b7aa77f130a0f"
+ }
+}

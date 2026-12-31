@@ -2,14 +2,18 @@
 //   1. a title bar with the logo and the window buttons (the Windows title bar is gone),
 //   2. one toolbar row that changes with the mode: Read, Edit or Study,
 //   3. the strip of open documents.
-// Document tools that are not used every minute sit in one Actions menu with a search box,
-// so everything can be found in one place instead of across many tabs.
+// Document tools that are not used every minute sit in one Actions menu, and its search box finds
+// every tool, so everything is in one place instead of across many tabs. menus.ts says what goes where.
 
 import { clear, h, icon, safe } from './dom';
 
 export interface Cmd {
+  /** Its name in a saved toolbar. Things only listed in a menu, such as the themes, have none. */
+  id?: string;
   /** Shown under the icon and in menus. Also how the tests find a command. */
   label: string;
+  /** A shorter name for under the toolbar icon. */
+  short?: string;
   icon: string;
   title?: string;
   run?: () => unknown;
@@ -25,18 +29,31 @@ export interface Cmd {
   key?: string;
   /** Other names it was known by, so older habits and tests still find it. */
   aka?: string[];
+  /** More words the Actions search finds it by. */
+  find?: string;
+  /** Stays on the toolbar in a narrow window, while the others move under More. */
+  keep?: boolean;
   /** A drop-down of more commands instead of a single action. */
   menu?: () => MenuSpec;
 }
 
 /** grid: many short choices, laid out in rows across the whole menu. */
 export interface MenuSection { name: string; items: Cmd[]; grid?: boolean }
-/** wide: sections side by side across a large menu. grouped: a compact menu with two columns of sections. */
-export interface MenuSpec { sections: MenuSection[]; search?: boolean; wide?: boolean; grouped?: boolean }
+/**
+ * wide: sections side by side across a large menu. grouped: a compact menu with two columns of sections.
+ * more: found by the search, but not listed.
+ */
+export interface MenuSpec { sections: MenuSection[]; more?: MenuSection[]; search?: boolean; wide?: boolean; grouped?: boolean }
 
 export interface ChromeHooks {
   hasDoc(): boolean;
   keyFor(id: string): string;
+  /** A right-click on a tool, on a toolbar or in a menu, which offers to put it on the toolbar or take it off. */
+  arrange?(c: Cmd, x: number, y: number): void;
+}
+
+function onArrange(b: HTMLElement, c: Cmd, hooks: ChromeHooks) {
+  if (c.id && hooks.arrange) b.addEventListener('contextmenu', e => { e.preventDefault(); e.stopPropagation(); hooks.arrange!(c, e.clientX, e.clientY); });
 }
 
 let openMenu: { close(refocus?: boolean): void; anchor: HTMLElement } | null = null;
@@ -52,8 +69,9 @@ export function toolButton(c: Cmd, hooks: ChromeHooks): HTMLButtonElement {
       if (c.menu) { showDropdown(b, c.menu(), hooks); return; }
       return c.run?.();
     }, c.label),
-  }, icon(c.icon, 20), h('span', { class: 'tb-label' }, c.label, c.menu ? icon('chevDown', 10) : null)) as HTMLButtonElement;
+  }, icon(c.icon, 20), h('span', { class: 'tb-label' }, c.short ?? c.label, c.menu ? icon('chevDown', 10) : null)) as HTMLButtonElement;
   if (c.aka) b.dataset.aka = c.aka.join('|');
+  onArrange(b, c, hooks);
   syncButton(b, c, hooks);
   return b;
 }
@@ -76,27 +94,32 @@ export function syncButton(b: HTMLButtonElement, c: Cmd, hooks: ChromeHooks) {
  */
 export class ToolRow {
   readonly el = h('div', { class: 'tb-row', role: 'toolbar' });
-  private items: { c: Cmd; b: HTMLButtonElement; fixed: boolean }[] = [];
+  private items: { c: Cmd; b: HTMLButtonElement; fixed: boolean; group: string }[] = [];
   private overflowBtn: HTMLButtonElement;
   private observer: ResizeObserver;
 
   constructor(private hooks: ChromeHooks, label: string) {
     this.el.setAttribute('aria-label', label);
-    this.overflowBtn = toolButton({ label: 'More', icon: 'more', title: 'More tools', menu: () => ({ sections: [{ name: 'More tools', items: this.hidden() }] }) }, hooks);
+    this.overflowBtn = toolButton({ label: 'More', icon: 'more', title: 'More tools', menu: () => { const sections = this.hidden(); return { sections, grouped: sections.length > 1 }; } }, hooks);
     this.overflowBtn.classList.add('tb-overflow');
     this.observer = new ResizeObserver(() => this.fit());
     this.observer.observe(this.el);
   }
 
-  /** left: the commands, in order. right: kept at the far end and never moved into More. */
-  set(left: (Cmd | '|')[], right: (Cmd | '|')[] = []) {
+  /** left: the commands, in order, with '|' or the name of the next group between them. right: kept at the far end, and moved into More only when nothing else is left to move. */
+  set(left: (Cmd | string)[], right: (Cmd | string)[] = []) {
     clear(this.el);
     this.items = [];
-    const add = (list: (Cmd | '|')[], into: HTMLElement, fixed: boolean) => {
+    const add = (list: (Cmd | string)[], into: HTMLElement, fixed: boolean) => {
+      let group = 'More tools';
       for (const c of list) {
-        if (c === '|') { into.append(h('span', { class: 'tb-sep', role: 'separator' })); continue; }
+        if (typeof c === 'string') {
+          if (c !== '|') group = c;
+          into.append(h('span', { class: 'tb-sep', role: 'separator' }));
+          continue;
+        }
         const b = toolButton(c, this.hooks);
-        this.items.push({ c, b, fixed });
+        this.items.push({ c, b, fixed, group });
         into.append(b);
       }
     };
@@ -121,23 +144,41 @@ export class ToolRow {
     this.overflowBtn.setAttribute('aria-pressed', String(inMore));
   }
 
-  private hidden(): Cmd[] { return this.items.filter(it => !it.fixed && it.b.hidden).map(it => it.c); }
+  /** The commands under More, in the groups they have on the toolbar. */
+  private hidden(): MenuSection[] {
+    const out: MenuSection[] = [];
+    for (const { c, b, group } of this.items) {
+      if (!b.hidden) continue;
+      if (out.at(-1)?.name !== group) out.push({ name: group, items: [] });
+      out.at(-1)!.items.push(c);
+    }
+    return out;
+  }
 
-  /** Shows as many buttons as fit, from the start, and puts the rest under More. */
+  /** Shows as many buttons as fit, from the start, and puts the rest under More: the far end and those marked keep go last. */
   fit() {
-    const movable = this.items.filter(it => !it.fixed);
-    for (const it of movable) it.b.hidden = false;
+    const rank = (it: { c: Cmd; fixed: boolean }) => it.c.keep ? 0 : it.fixed ? 1 : 2;
+    const order = [...this.items].sort((a, b) => rank(a) - rank(b));
+    for (const it of order) it.b.hidden = false;
     this.overflowBtn.hidden = true;
+    this.drawLines();
     if (this.el.isConnected && this.el.scrollWidth > this.el.clientWidth + 1) {
       this.overflowBtn.hidden = false;
-      for (let i = movable.length - 1; i >= 0 && this.el.scrollWidth > this.el.clientWidth + 1; i--) movable[i].b.hidden = true;
-      // A separator left dangling at the end looks odd.
-      this.el.querySelectorAll('.tb-group.tb-start .tb-sep').forEach(s => {
-        const next = s.nextElementSibling as HTMLElement | null;
-        (s as HTMLElement).hidden = !next || next.hidden || next === this.overflowBtn;
-      });
+      for (let i = order.length - 1; i >= 0 && this.el.scrollWidth > this.el.clientWidth + 1; i--) { order[i].b.hidden = true; this.drawLines(); }
     }
     this.markMore();
+  }
+
+  /** One line between two groups that both show a button, and none left dangling at an end. */
+  private drawLines() {
+    for (const group of this.el.children) {
+      let line: HTMLElement | null = null, shown = false;
+      for (const el of group.children as HTMLCollectionOf<HTMLElement>) {
+        if (el === this.overflowBtn) continue;
+        if (el.classList.contains('tb-sep')) { el.hidden = true; if (shown) line = el; }
+        else if (!el.hidden) { if (line) line.hidden = false; line = null; shown = true; }
+      }
+    }
   }
 
   /** Every command in the row, visible or under More. */
@@ -145,6 +186,25 @@ export class ToolRow {
   buttonFor(c: Cmd) { return this.items.find(it => it.c === c)?.b ?? null; }
   isHidden(c: Cmd) { return !!this.items.find(it => it.c === c)?.b.hidden; }
   overflow() { return this.overflowBtn; }
+}
+
+export interface Found { c: Cmd; from: string }
+/**
+ * The commands that have every word typed, best first: by their name, then by their other names, then by
+ * their description or group. One that is in several groups is listed once, under the first.
+ */
+export function findCommands(sections: MenuSection[], query: string): Found[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean), q = words.join(' ');
+  const starts = (text: string) => words.every(w => ` ${text}`.includes(` ${w}`));
+  const ranks: Found[][] = [[], [], [], [], []], seen = new Set<string>();
+  for (const { name: from, items } of sections) for (const c of items) {
+    const label = c.label.toLowerCase(), names = [label, ...(c.aka ?? []), c.find ?? ''].join(' ').toLowerCase();
+    const all = `${names} ${c.title ?? ''} ${from}`.toLowerCase();
+    if (seen.has(c.label) || !words.every(w => all.includes(w))) continue;
+    seen.add(c.label);
+    ranks[label === q ? 0 : label.startsWith(q) ? 1 : starts(label) ? 2 : starts(names) ? 3 : 4].push({ c, from });
+  }
+  return ranks.flat();
 }
 
 /** A drop-down under a toolbar button. Sections become columns when the menu is wide. */
@@ -158,43 +218,49 @@ export function showDropdown(anchor: HTMLElement, spec: MenuSpec, hooks: ChromeH
   const body = h('div', { class: 'dd-body' });
   const search = spec.search ? h('input', { class: 'dd-search', placeholder: 'Find a tool…', 'aria-label': 'Find a tool', spellcheck: false }) : null;
 
+  /** from: in search results, the group a command comes from. What it does is shown too. */
+  const entry = (c: Cmd, from?: string) => {
+    const key = c.key ? hooks.keyFor(c.key) : '';
+    const item = h('button', {
+      class: `dd-item${c.on?.() ? ' on' : ''}`, role: c.on ? (c.switch ? 'menuitemcheckbox' : 'menuitemradio') : 'menuitem',
+      'aria-checked': c.on ? String(c.on()) : null, 'data-label': c.label, title: c.title ?? c.label,
+      disabled: (!!c.needsDoc && !hooks.hasDoc()) || !!c.off?.(),
+      onclick: safe(() => {
+        if (c.menu) { showDropdown(item, c.menu(), hooks); return; }
+        close(false);
+        return c.run?.();
+      }, c.label),
+    }, icon(c.icon, 17), h('span', { class: 'dd-label' }, c.label),
+      from ? [h('span', { class: 'dd-hint' }, c.title ?? ''), h('span', { class: 'dd-from' }, from)] : null,
+      key ? h('kbd', null, key) : null, c.menu ? icon('chevRight', 12) : null);
+    if (c.aka) item.dataset.aka = c.aka.join('|');
+    onArrange(item, c, hooks);
+    return item;
+  };
+  const firstItem = () => body.querySelector<HTMLButtonElement>('.dd-item:not(:disabled)');
+
   const draw = () => {
     clear(body);
-    const q = search?.value.trim().toLowerCase() ?? '';
-    let shown = 0;
-    for (const sec of spec.sections) {
-      const items = sec.items.filter(c => !q || c.label.toLowerCase().includes(q) || (c.title ?? '').toLowerCase().includes(q) || sec.name.toLowerCase().includes(q) || c.aka?.some(a => a.toLowerCase().includes(q)));
-      if (!items.length) continue;
-      shown += items.length;
-      body.append(h('div', { class: `dd-section${sec.grid ? ' dd-grid' : ''}`, role: 'group', 'aria-label': sec.name },
-        h('div', { class: 'dd-title' }, sec.name),
-        ...items.map(c => {
-          const key = c.key ? hooks.keyFor(c.key) : '';
-          const item = h('button', {
-            class: `dd-item${c.on?.() ? ' on' : ''}`, role: c.on ? (c.switch ? 'menuitemcheckbox' : 'menuitemradio') : 'menuitem',
-            'aria-checked': c.on ? String(c.on()) : null, 'data-label': c.label, title: c.title ?? c.label,
-            disabled: (!!c.needsDoc && !hooks.hasDoc()) || !!c.off?.(),
-            onclick: safe(() => {
-              if (c.menu) { showDropdown(item, c.menu(), hooks); return; }
-              close(false);
-              return c.run?.();
-            }, c.label),
-          }, icon(c.icon, 17), h('span', { class: 'dd-label' }, c.label), key ? h('kbd', null, key) : null, c.menu ? icon('chevRight', 12) : null);
-          if (c.aka) item.dataset.aka = c.aka.join('|');
-          return item;
-        })));
+    panel.scrollTop = 0;
+    const q = search?.value.trim() ?? '';
+    body.classList.toggle('dd-found', !!q);
+    if (!q) {
+      for (const sec of spec.sections) {
+        if (sec.items.length) body.append(h('div', { class: `dd-section${sec.grid ? ' dd-grid' : ''}`, role: 'group', 'aria-label': sec.name }, h('div', { class: 'dd-title' }, sec.name), ...sec.items.map(c => entry(c))));
+      }
+      return;
     }
-    if (!shown) body.append(h('div', { class: 'dd-empty' }, 'No tool has that name.'));
+    const found = findCommands([...spec.sections, ...(spec.more ?? [])], q);
+    if (!found.length) { body.append(h('div', { class: 'dd-empty', role: 'status' }, `No tool matches “${q}”.`)); return; }
+    body.append(...found.map(f => entry(f.c, f.from)));
+    const first = firstItem();
+    first?.classList.add('first');
+    first?.append(h('kbd', null, 'Enter'));
   };
 
   if (search) {
     search.addEventListener('input', draw);
-    search.addEventListener('keydown', e => {
-      e.stopPropagation();
-      if (e.key === 'Enter') (body.querySelector('.dd-item:not(:disabled)') as HTMLButtonElement | null)?.click();
-      if (e.key === 'Escape') close();
-    });
-    panel.append(search);
+    panel.append(h('div', { class: 'dd-head' }, search));
   }
   panel.append(body);
   draw();
@@ -215,11 +281,16 @@ export function showDropdown(anchor: HTMLElement, spec: MenuSpec, hooks: ChromeH
     if (!panel.contains(document.activeElement)) return;
     // Keys pressed in a menu belong to the menu, not to the document behind it.
     e.stopPropagation();
+    const typing = !!search && document.activeElement === search;
+    // With nothing typed there is no best match to run yet.
+    if (typing && e.key === 'Enter') { e.preventDefault(); if (search.value.trim()) firstItem()?.click(); return; }
     const items = [...panel.querySelectorAll<HTMLButtonElement>('.dd-item:not(:disabled)')];
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     const go = (i: number) => { e.preventDefault(); items[(i + items.length) % items.length]?.focus(); };
     if (e.key === 'ArrowDown') go(at + 1);
+    else if (e.key === 'ArrowUp' && at === 0 && search) { e.preventDefault(); search.focus(); }
     else if (e.key === 'ArrowUp') go(at < 0 ? items.length - 1 : at - 1);
+    else if (typing) return; // Home and End move within the words typed.
     else if (e.key === 'Home') go(0);
     else if (e.key === 'End') go(items.length - 1);
   };
@@ -249,7 +320,7 @@ export function showDropdown(anchor: HTMLElement, spec: MenuSpec, hooks: ChromeH
 
 // ---- The window buttons, inside the app's own title bar ----
 
-export function windowButtons(): HTMLElement | null {
+export function windowButtons(changed: () => void): HTMLElement | null {
   const webview = window.chrome?.webview;
   if (!webview) return null;
   const send = (action: string) => webview.postMessage({ type: 'win', action });
@@ -259,12 +330,14 @@ export function windowButtons(): HTMLElement | null {
     max,
     h('button', { class: 'win-btn close', title: 'Close', 'aria-label': 'Close', onclick: () => send('close') }, icon('winClose', 14)));
   webview.addEventListener('message', e => {
-    const d = e.data as { type?: string; maximized?: boolean; focused?: boolean };
+    const d = e.data as { type?: string; maximized?: boolean; minimized?: boolean; focused?: boolean };
     if (d?.type !== 'win-state') return;
     max.replaceChildren(icon(d.maximized ? 'winRestore' : 'winMax', 14));
     max.title = d.maximized ? 'Restore' : 'Maximise';
     document.documentElement.classList.toggle('win-max', !!d.maximized);
+    document.documentElement.classList.toggle('win-min', !!d.minimized);
     document.documentElement.classList.toggle('win-blur', d.focused === false);
+    changed();
   });
   return box;
 }

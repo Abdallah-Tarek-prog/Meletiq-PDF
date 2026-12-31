@@ -41,6 +41,6 @@ namespace PDFyAssociationTest {
 '@
 $handlers = [PDFyAssociationTest.Shell]::Handlers()
 $handlers | ConvertTo-Json -Compress
-if ($RequirePdfy -and -not ($handlers | Where-Object { $_.Name -eq 'Meletiq PDF' -and $_.Recommended -and $_.Path -eq (Join-Path (Split-Path $PSScriptRoot) 'app\PDFy.exe') })) {
+if ($RequirePdfy -and -not ($handlers | Where-Object { $_.Name -eq 'Meletiq PDF' -and $_.Recommended -and $_.Path -eq (Join-Path (Split-Path $PSScriptRoot) 'app\Meletiq PDF.exe') })) {
     throw 'Windows does not recommend the installed Meletiq PDF executable for Open with.'
 }

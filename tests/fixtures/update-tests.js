@@ -410,6 +410,17 @@ await test('Pen settings: pointer shape, back of the pen erases, “only the pen
   ptr('pointerdown', x + 20, y + 2, { pointerType: 'pen', button: 5, buttons: 32 });
   ptr('pointerup', x + 20, y + 2, { pointerType: 'pen', button: 5, buttons: 0 });
   eq(inks(), 0, 'the back of the pen erased it');
+  // A barrel button pressed before touching the page reports tip contact as pointermove.
+  ptr('pointerdown', x, y, { pointerType: 'pen' });
+  ptr('pointermove', x + 40, y + 5, { pointerType: 'pen', button: -1 });
+  ptr('pointerup', x + 40, y + 5, { pointerType: 'pen' });
+  ptr('pointerdown', x + 20, y + 2, { pointerType: 'pen', button: 2, buttons: 2 });
+  eq(inks(), 1, 'the barrel button does not erase while hovering');
+  ptr('pointermove', x + 20, y + 2, { pointerType: 'pen', button: 0, buttons: 3 });
+  ptr('pointermove', x + 20, y + 2, { pointerType: 'pen', button: 0, buttons: 2 });
+  eq(inks(), 0, 'the barrel button erases on contact');
+  ok(!app.tools.gesture, 'lifting the tip ends the eraser while the barrel button stays held');
+  ptr('pointerup', x + 20, y + 2, { pointerType: 'pen', button: 2, buttons: 0 });
   // Only the pen draws: the mouse moves the page instead.
   localStorage.setItem('pdfy.settings', JSON.stringify({ pen: { drawWith: 'pen' } }));
   app.viewer.setScale(2.5);
@@ -444,7 +455,7 @@ await test('Settings: clear sections, a theme gallery with pictures, and your ow
   void app.settingsDialog();
   const dlg = await until(() => document.querySelector('.settings'), 3000, 'Settings');
   const sections = [...dlg.querySelectorAll('.st-nav-item')].map(b => b.textContent);
-  for (const n of ['Appearance', 'Pen and tablet', 'Pages and moving around', 'Study tools', 'Quick setups', 'General and help']) ok(sections.includes(n), `${n} section`);
+  for (const n of ['Appearance', 'Pen and tablet', 'Pages, scrolling and saving', 'Study tools', 'Quick setups', 'General and help']) ok(sections.includes(n), `${n} section`);
   const cards = dlg.querySelectorAll('.st-theme:not(.new)');
   ok(cards.length >= 9, `${cards.length} theme cards`);
   ok(dlg.querySelector('.theme-mini[data-ui-theme="forest"]'), 'each card is a picture in its own colours');

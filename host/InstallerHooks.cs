@@ -6,11 +6,13 @@ namespace PDFy;
 internal static class InstallerHooks
 {
     private const string Document = @"Software\Classes\PDFy.Document";
-    private const string ApplicationKey = @"Software\Classes\Applications\PDFy.exe";
+    private const string ApplicationKey = @"Software\Classes\Applications\" + UpdatePackage.ExecutableName;
+    private const string LegacyApplicationKey = @"Software\Classes\Applications\" + UpdatePackage.LegacyExecutableName;
     private const string Progids = @"Software\Classes\.pdf\OpenWithProgids";
     private const string Capabilities = @"Software\PDFy\Capabilities";
     private const string RegisteredApps = @"Software\RegisteredApplications";
-    private const string AppPath = @"Software\Microsoft\Windows\CurrentVersion\App Paths\PDFy.exe";
+    private const string AppPath = @"Software\Microsoft\Windows\CurrentVersion\App Paths\" + UpdatePackage.ExecutableName;
+    private const string LegacyAppPath = @"Software\Microsoft\Windows\CurrentVersion\App Paths\" + UpdatePackage.LegacyExecutableName;
     private const string OpenWith = @"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\OpenWithList";
 
     internal static bool TryHandle(string[] args)
@@ -74,14 +76,24 @@ internal static class InstallerHooks
         Write(Capabilities + @"\FileAssociations", ".pdf", "PDFy.Document");
         Write(RegisteredApps, "Meletiq PDF", Capabilities);
         Write(AppPath, "", exe);
+        // Keep selections Windows may still store under the previous executable name working.
+        var legacyExe = Path.Combine(Path.GetDirectoryName(exe)!, UpdatePackage.LegacyExecutableName);
+        var replacesLegacy = Same(Read(LegacyApplicationKey + @"\shell\open\command"), $"\"{legacyExe}\" \"%1\"");
+        if (replacesLegacy)
+        {
+            Write(LegacyApplicationKey + @"\shell\open\command", "", command);
+            Write(LegacyApplicationKey + @"\DefaultIcon", "", icon);
+        }
+        if (Same(Read(LegacyAppPath), legacyExe)) Write(LegacyAppPath, "", exe);
 
         using var list = Registry.CurrentUser.CreateSubKey(OpenWith);
         var letters = list.GetValueNames().Where(n => n.Length == 1 && n[0] is >= 'a' and <= 'z').ToArray();
-        var slot = letters.FirstOrDefault(n => Same(list.GetValue(n) as string, "PDFy.exe"))
+        var slot = letters.FirstOrDefault(n => Same(list.GetValue(n) as string, UpdatePackage.ExecutableName))
+            ?? (replacesLegacy ? letters.FirstOrDefault(n => Same(list.GetValue(n) as string, UpdatePackage.LegacyExecutableName)) : null)
             ?? "abcdefghijklmnopqrstuvwxyz".Select(c => c.ToString()).FirstOrDefault(n => !letters.Contains(n));
         if (slot is not null)
         {
-            list.SetValue(slot, "PDFy.exe");
+            list.SetValue(slot, UpdatePackage.ExecutableName);
             list.SetValue("MRUList", slot + ((string?)list.GetValue("MRUList") ?? "").Replace(slot, ""));
         }
     }
@@ -104,7 +116,7 @@ internal static class InstallerHooks
                 var mru = (string?)list.GetValue("MRUList") ?? "";
                 foreach (var slot in list.GetValueNames().Where(n => n.Length == 1 && n[0] is >= 'a' and <= 'z'))
                 {
-                    if (!Same(list.GetValue(slot) as string, "PDFy.exe")) continue;
+                    if (!Same(list.GetValue(slot) as string, UpdatePackage.ExecutableName)) continue;
                     list.DeleteValue(slot);
                     mru = mru.Replace(slot, "");
                 }
@@ -118,6 +130,9 @@ internal static class InstallerHooks
                 if (Same(Read(RegisteredApps, name), Capabilities)) RemoveValue(RegisteredApps, name);
         }
         if (Same(Read(AppPath), exe)) Registry.CurrentUser.DeleteSubKeyTree(AppPath, false);
+        if (Same(Read(LegacyApplicationKey + @"\shell\open\command"), command))
+            Registry.CurrentUser.DeleteSubKeyTree(LegacyApplicationKey, false);
+        if (Same(Read(LegacyAppPath), exe)) Registry.CurrentUser.DeleteSubKeyTree(LegacyAppPath, false);
     }
 
     [DllImport("shell32.dll")]

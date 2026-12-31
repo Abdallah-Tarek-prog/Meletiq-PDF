@@ -8,7 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const EDGE = 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const WEB_PORT = 5198, CDP_PORT = 9444;
+// Runs side by side each get a slot: their own ports and their own output folder.
+const slot = Number(process.env.PDFY_TEST_SLOT ?? 0);
+const WEB_PORT = slot ? 5230 + slot : 5198, CDP_PORT = 9444 + slot;
+const outDir = slot ? join(root, 'tests', 'output', `slot-${slot}`) : join(root, 'tests', 'output');
+mkdirSync(outDir, { recursive: true });
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const visual = process.argv.includes('--visual');
 const args = process.argv.slice(2);
@@ -28,10 +32,10 @@ try {
   process.exit(1);
 } catch { /* Free, as it should be. */ }
 
-const server = spawn(process.execPath, ['serve.mjs'], { cwd: root, env: { ...process.env, PORT: String(WEB_PORT) }, stdio: 'ignore' });
+const server = spawn(process.execPath, ['serve.mjs'], { cwd: root, env: { ...process.env, PORT: String(WEB_PORT), PDFY_TEST_OUTPUT: outDir }, stdio: 'ignore' });
 const profile = mkdtempSync(join(tmpdir(), 'pdfy-edge-'));
 const edge = spawn(EDGE, [
-  '--headless=new', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--window-size=1400,900',
+  '--headless=new', '--mute-audio', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--window-size=1400,900',
   '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync', '--disable-background-networking',
   '--disk-cache-size=10485760', '--media-cache-size=1048576', '--disable-component-update',
   '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
@@ -39,7 +43,7 @@ const edge = spawn(EDGE, [
   `http://localhost:${WEB_PORT}/?test=1`,
 ], { stdio: 'ignore' });
 
-rmSync(join(root,'tests','output','test-progress.json'), {force:true});
+rmSync(join(outDir, 'test-progress.json'), { force: true });
 let exitCode = 1;
 try {
   let target;
@@ -72,8 +76,8 @@ try {
     if (m.method === 'Runtime.bindingCalled' && m.params.name === '__shotBinding') {
       const name = m.params.payload;
       send('Page.captureScreenshot', { format: 'png' }).then(r => {
-        mkdirSync(join(root, 'tests', 'output', 'shots'), { recursive: true });
-        writeFileSync(join(root, 'tests', 'output', 'shots', `${name}.png`), Buffer.from(r.data, 'base64'));
+        mkdirSync(join(outDir, 'shots'), { recursive: true });
+        writeFileSync(join(outDir, 'shots', `${name}.png`), Buffer.from(r.data, 'base64'));
         return send('Runtime.evaluate', { expression: `window.__shotDone && window.__shotDone()` });
       }).catch(err => logs.push(`shot ${name}: ${err.message}`));
     }
@@ -100,8 +104,6 @@ try {
 
   await evaluate(`window.__only = ${JSON.stringify(only)}; import('/fixtures/helpers.js').then(() => { window.__done = null; import('/fixtures/${testFile}?v=' + Date.now()).then(m => { window.__done = m.default; }).catch(e => { window.__done = { crash: String(e), stack: e.stack }; }); return true; })`);
 
-  const outDir = join(root, 'tests', 'output');
-  mkdirSync(outDir, { recursive: true });
   const started = Date.now();
   let result = null, lastDone = -1, lastChange = Date.now();
   while (Date.now() - started < 540000) {

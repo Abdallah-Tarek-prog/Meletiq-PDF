@@ -126,7 +126,7 @@ await test('Rectangle: draw, then move, resize, recolour, delete', async () => {
   ok(Math.abs(a.rect[0] - (before[0] + 50)) < 2, `moved in x: ${a.rect[0]}`);
   ok(Math.abs(a.rect[1] - (before[1] - 40)) < 2, `moved in y: ${a.rect[1]}`);
   // Resize: drag the bottom right handle.
-  const handles = [...app.viewer.views.get(p.id).selG.querySelectorAll('.sel-handle')];
+  const handles = [...app.viewer.views.get(p.id).selG.querySelectorAll('.sel-handle:not([data-turn])')];
   ok(handles.length === 8, 'eight handles');
   const h = handles.find(el => el.getAttribute('data-fx') === '1' && el.getAttribute('data-fy') === '1');
   const r = h.getBoundingClientRect();
@@ -135,7 +135,7 @@ await test('Rectangle: draw, then move, resize, recolour, delete', async () => {
   a = p.annots.find(z => z.kind === 'rect');
   ok(a.rect[2] - a.rect[0] > w0 + 20, `wider: ${a.rect[2] - a.rect[0]} vs ${w0}`);
   // Recolour with a swatch in the style bar.
-  const sw = document.querySelector('.swatch-btn[title="#1a56db"]');
+  const sw = document.querySelector('.swatch-btn[data-colour="#1a56db"]');
   const sr = sw.getBoundingClientRect();
   await click(sr.left + 8, sr.top + 8);
   eq(p.annots.find(z => z.kind === 'rect').color, '#1a56db', 'recoloured');
@@ -609,7 +609,9 @@ await test('Image bar, driven by real clicks', async () => {
   await window.paste(await window.mockGemini());
   await wait(1000);
   const s = app.session, p = s.pages[0];
-  const seg = label => [...document.querySelectorAll('.image-bar .seg-btn')].find(b => b.textContent === label);
+  // In the title bar unless Settings puts it over the page.
+  const inBar = sel => document.querySelector(`:is(.image-bar, .style-bar) ${sel}`);
+  const seg = label => [...document.querySelectorAll(':is(.image-bar, .style-bar) .seg-btn')].find(b => b.textContent === label);
   const r = seg('Light').getBoundingClientRect();
   ok(r.width > 10, 'bar is showing');
   await click(r.left + 10, r.top + 8);
@@ -621,10 +623,10 @@ await test('Image bar, driven by real clicks', async () => {
   await wait(200);
   eq(p.annots[0].image.blob, p.annots[0].image.original, 'Original gives back the exact image');
   // Keep photos off.
-  const box = document.querySelector('.image-bar input[type=checkbox]');
+  const box = inBar('input[type=checkbox]');
   ok(box.checked, 'on by default');
   // Crop through the bar.
-  const crop = document.querySelector('.image-bar [title^="Crop"]');
+  const crop = inBar('[title^="Crop"]');
   const cr = crop.getBoundingClientRect();
   await click(cr.left + 8, cr.top + 8);
   eq(app.tools.tool, 'crop-image', 'crop mode');
@@ -636,11 +638,11 @@ await test('Image bar, driven by real clicks', async () => {
   ok(Math.abs(c.rect[2] - c.rect[0] - 200) < 3, `cropped width ${c.rect[2] - c.rect[0]}`);
   // Rotating.
   await wait(150);
-  const rot = document.querySelector('.image-bar [title="Rotate 90°"]').getBoundingClientRect();
+  const rot = inBar('[title="Rotate 90°"]').getBoundingClientRect();
   await click(rot.left + 8, rot.top + 8);
   eq(p.annots[0].angle, 270, 'rotated');
   // Hold to compare.
-  const hold = document.querySelector('.image-bar [title="Hold to see the original"]').getBoundingClientRect();
+  const hold = inBar('[title="Hold to see the original"]').getBoundingClientRect();
   await mouse('mouseMoved', hold.left + 8, hold.top + 8);
   await mouse('mousePressed', hold.left + 8, hold.top + 8);
   await wait(60);

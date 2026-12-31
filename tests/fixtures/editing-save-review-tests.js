@@ -59,7 +59,7 @@ await test('Bulk ink editing shows style controls and changes every selected str
   await change('Thickness', '6'); ok(p.annots.every(a => a.width === 6), 'only one ink stroke changed');
   s.undo(); ok(p.annots.map(a => a.width).join() === '2,4,2', 'bulk width must undo in one step');
   s.redo(); ok(p.annots.every(a => a.width === 6), 'bulk width did not redo');
-  document.querySelector('.style-bar [aria-label="Colour #1a56db"]').click(); await wait(60);
+  document.querySelector('.style-bar [data-colour="#1a56db"]').click(); await wait(60);
   await change('Opacity', '40'); // The opacity control is a 1–100 slider now.
   ok(p.annots.every(a => a.color === '#1a56db' && a.opacity === .4), 'bulk ink colour/opacity failed');
   await window.__shot('bulk-ink-properties');
@@ -212,7 +212,8 @@ await test('Escape also keeps page-text and comment edits and returns to Pan', a
   app.setMode('edit'); app.viewer.setScale(1); app.tools.setTool('edit-text');
   const s = app.session, p = s.pages[0], v = await until(() => app.viewer.views.get(p.id));
   await until(() => v.textLoaded && !v.needsRender && !v.task); app.viewer.scroller.scrollTop = 0;
-  const span = [...v.textHost.querySelectorAll('span')].find(s => s.textContent.trim()); ok(span, 'a PDF text span must be loaded');
+  // The words arrive a moment after the page is drawn.
+  const span = await until(() => [...v.textHost.querySelectorAll('span')].find(s => s.textContent.trim()));
   const r = span.getBoundingClientRect();
   // The existing UI suite verifies real hit-testing. Here target the span to isolate Escape.
   span.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, buttons: 1, pointerType: 'mouse', pointerId: 22, clientX: r.left + 2, clientY: r.top + 2 }));
@@ -228,15 +229,16 @@ await test('Escape also keeps page-text and comment edits and returns to Pan', a
 await test('Edits made while source bytes are loading stay outside the save snapshot', async () => {
   await closeAll();
   await app.openFile(new File([await (await fetch('/fixtures/normal.pdf')).blob()], 'snapshot.pdf', { type: 'application/pdf' }));
-  const s = app.session, p = s.pages[0], source = [...s.sources.values()][0], started = deferred(), release = deferred();
-  const getData = source.pdf.getData;
-  source.pdf.getData = async () => { started.resolve(); await release.promise; return getData.call(source.pdf); };
+  const s = app.session, p = s.pages[0], started = deferred(), release = deferred();
   const dest = handle('snapshot.pdf'); s.handle = dest; s.addAnnots(p, [text('Snapshot start')]);
+  // From here on, so only the save is held up, not the copy made at the first edit.
+  const keep = s.keep;
+  s.keep = async source => { started.resolve(); await release.promise; return keep.call(s, source); };
   try {
     const saving = app.save(); await started.promise;
     s.addAnnots(p, [text('Later during build')]); release.resolve(); ok(await saving, 'snapshot save failed');
     ok((await savedAnnots(dest.writes[0])).annots.length === 1 && s.dirty && p.annots.length === 2, 'a pre-build await changed the save snapshot or lost the newer edit');
-  } finally { release.resolve(); source.pdf.getData = getData; }
+  } finally { release.resolve(); s.keep = keep; }
 });
 
 await test('Form values, document parts and save options remain usable across background saves', async () => {

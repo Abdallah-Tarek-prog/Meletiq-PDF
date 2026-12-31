@@ -15,6 +15,7 @@ internal static class ShellIdentity
     {
         if (!File.Exists(IconPath)) return;
         var exe = Application.ExecutablePath;
+        var legacyExe = Path.Combine(AppContext.BaseDirectory, UpdatePackage.LegacyExecutableName);
         var programs = programsFolder ?? Environment.GetFolderPath(Environment.SpecialFolder.Programs);
         var pinned = pinnedFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
             "Microsoft", "Internet Explorer", "Quick Launch", "User Pinned", "TaskBar");
@@ -31,7 +32,8 @@ internal static class ShellIdentity
                 dynamic link = shell.CreateShortcut(path);
                 try
                 {
-                    if (File.Exists(path) && !string.Equals((string)link.TargetPath, exe, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (File.Exists(path) && !string.Equals((string)link.TargetPath, exe, StringComparison.OrdinalIgnoreCase) &&
+                        !string.Equals((string)link.TargetPath, legacyExe, StringComparison.OrdinalIgnoreCase)) continue;
                     const string description = "Meletiq PDF - meletiq pdf reader, PDF editor, annotations and study workspace";
                     if (!File.Exists(path) || (string)link.TargetPath != exe || (string)link.WorkingDirectory != AppContext.BaseDirectory ||
                         (string)link.Description != description || !string.Equals((string)link.IconLocation, IconPath + ",0", StringComparison.OrdinalIgnoreCase))

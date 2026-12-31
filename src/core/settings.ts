@@ -9,6 +9,15 @@ export interface Settings {
   /** Page number and zoom controls: hidden (default), floating in the page corners, or a bar under the page. */
   pageControls: 'hidden' | 'floating' | 'bar';
   smootherZoom: boolean;
+  lowMemoryRendering: boolean;
+  /** Pages sit on whole pixels of the screen: sharper, and much less work on each scroll frame. */
+  sharpScroll: boolean;
+  /** Night and sepia are painted once per page, instead of being worked out again on each scroll frame. */
+  fastColours: boolean;
+  /** Draw the window with the graphics card. The Windows app reads this when it starts. */
+  graphicsCard: boolean;
+  /** Last resort when a file cannot be saved: pictures of its pages, in a separate file. Not recommended, so off. */
+  pictureSave: boolean;
   eraserMode: 'stroke' | 'partial';
   /** Eraser width on screen, in pixels. */
   eraserSize: number;
@@ -41,12 +50,24 @@ export interface Settings {
   /** The first letter of each sentence becomes a capital as you type. Needs autocorrect on. */
   autoCapitalize: boolean;
   /**
-   * Scripts, page-open actions and script buttons inside PDFs. "own" runs them only in files this
-   * app saved on this PC (or that you allowed); plain buttons that go to a page or open a link always work.
+   * Scripts, page-open actions and script buttons inside PDFs. "all", the default since 0.6.0, runs them in any
+   * file. "own" runs them only in files this app saved on this PC (or that you allowed); plain buttons that go to
+   * a page or open a link always work. A choice saved by an earlier version stays as it is.
    */
   pdfScripts: 'off' | 'own' | 'all';
+  /** Ask before a script opens a web page by itself, in a file that was not made here or allowed. Off unless chosen. */
+  askWebPages: boolean;
+  /** Read aloud: one of the natural voices, or "windows:" and the name of a Windows voice. */
+  readVoice: string;
+  readSpeed: number;
   /** Local agents may read and edit open documents. Off until the owner enables it. */
   agentAccess: boolean;
+  /** Toolbars arranged by hand, as lists of commands. One that is not here has its usual tools. See ui/menus.ts. */
+  toolbars: { view?: string[]; edit?: string[] };
+  /** Where the bar for what is chosen sits: in the title bar, in a strip below the tabs or under the page, or over the page. */
+  styleBar: 'title' | 'tabs' | 'bottom' | 'floating';
+  /** What is chosen follows a slider or a number while it is still being changed. Off waits until it is let go. */
+  livePreview: boolean;
 }
 
 export interface PenSettings {
@@ -69,8 +90,9 @@ export const DEFAULT_PEN: PenSettings = { drawWith: 'any', cursor: 'dot', smooth
 const DEFAULTS: Settings = {
   author: 'Meletiq PDF user', reopenAtLastPage: true, lookup: false, mdTheme: 'obsidian-light', ocrLang: 'eng', prefSet: '', onlineDict: true, dictTab: 'cambridge', dictDocked: false,
   pagesView: 'editor', editorThumb: 200, pen: DEFAULT_PEN, wheelZooms: false, guideSeen: '',
-  autocorrect: true, autoCapitalize: true, pdfScripts: 'own', agentAccess: false,
-  reopenSession: true, pageControls: 'hidden', smootherZoom: true, eraserMode: 'stroke', eraserSize: 12,
+  autocorrect: true, autoCapitalize: true, pdfScripts: 'all', askWebPages: false, agentAccess: false, readVoice: 'af_heart', readSpeed: 1,
+  reopenSession: true, pageControls: 'hidden', smootherZoom: true, lowMemoryRendering: false, sharpScroll: true, fastColours: true, graphicsCard: false, pictureSave: false, eraserMode: 'stroke', eraserSize: 12,
+  toolbars: {}, styleBar: 'title', livePreview: true,
 };
 
 // Read on every pointer move while drawing, so the parsed copy is kept until the stored text changes.

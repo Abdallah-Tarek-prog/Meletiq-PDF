@@ -604,11 +604,15 @@ await test('Reading modes and full screen buttons', async () => {
   await fresh();
   await ribbon('Home', 'Night');
   eq(app.viewer.scroller.dataset.reading, 'night');
-  ok(getComputedStyle(document.querySelector('.page canvas')).filter.includes('invert'), 'pages invert');
+  // The look is painted once on a picture of its own, so scrolling stays fast. What is shown must be the page's opposite.
+  const shown = () => [...document.querySelectorAll('.page canvas.base, .page canvas.look')].filter(c => c.checkVisibility())[0];
+  const corner = c => c.getContext('2d').getImageData(1, 1, 1, 1).data;
+  const plain = [...corner(document.querySelector('.page canvas.base'))];
+  ok(plain[0] > 240 && corner(shown())[0] < 15, 'pages invert');
   await ribbon('Home', 'Sepia');
-  ok(getComputedStyle(document.querySelector('.page canvas')).filter.includes('sepia'), 'pages warm');
+  ok(corner(shown())[2] < corner(shown())[0] - 4, 'pages warm');
   await ribbon('Home', 'Normal');
-  eq(getComputedStyle(document.querySelector('.page canvas')).filter, 'none');
+  eq([...corner(shown())].join(), plain.join(), 'the page\'s own colours come back');
   await ribbon('Home', 'Fit page');
   await ribbon('Home', 'Two pages');
   ok(app.viewer.rows[0].pages.length === 2);
@@ -792,7 +796,7 @@ await test('Form fields added by drag and dialog', async () => {
   const r = v.el.getBoundingClientRect();
   app.tools.setTool('field-dropdown');
   // A pointer gesture over the page.
-  const fire = (type, x, y) => (type === 'down' ? v.el.querySelector('.overlay') ?? v.el : window).dispatchEvent(new PointerEvent(type === 'down' ? 'pointerdown' : type === 'move' ? 'pointermove' : 'pointerup', { bubbles: true, button: 0, clientX: x, clientY: y }));
+  const fire = (type, x, y) => (type === 'down' ? v.el.querySelector('.overlay') ?? v.el : window).dispatchEvent(new PointerEvent(type === 'down' ? 'pointerdown' : type === 'move' ? 'pointermove' : 'pointerup', { bubbles: true, button: 0, buttons: type === 'up' ? 0 : 1, pointerType: 'mouse', clientX: x, clientY: y }));
   v.el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: r.left + 100, clientY: r.top + 100 }));
   fire('move', r.left + 300, r.top + 140);
   fire('up', r.left + 300, r.top + 140);

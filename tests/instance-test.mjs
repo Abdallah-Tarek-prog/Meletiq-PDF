@@ -1,7 +1,7 @@
-// Tests the real PDFy.exe for: one window only (later launches become tabs), A–Z order for files
+// Tests the real Meletiq PDF.exe for: one window only (later launches become tabs), A–Z order for files
 // opened together or dropped together, the crash log, and the minimise button.
 // Uses its own data folder, so it runs even while the user's own PDFy is open.
-// PDFY_EXE=<path> tests another build than app\PDFy.exe.
+// PDFY_EXE=<path> tests another build than app\Meletiq PDF.exe.
 import { spawn, execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const exe = process.env.PDFY_EXE ?? join(root, 'app', 'PDFy.exe');
+const exe = process.env.PDFY_EXE ?? join(root, 'app', 'Meletiq PDF.exe');
 const PORT = 9341;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const results = [];
@@ -52,9 +52,9 @@ const out = join(root, 'tests', 'output', 'instance');
 mkdirSync(out, { recursive: true });
 const file = name => { const p = join(out, name); copyFileSync(join(root, 'tests', 'fixtures', 'normal.pdf'), p); return p; };
 const [p10, p2, b, a] = ['Part 10.pdf', 'Part 2.pdf', 'b.pdf', 'a.pdf'].map(file);
-const logText = () => existsSync(join(work, 'pdfy.log')) ? readFileSync(join(work, 'pdfy.log'), 'utf8') : '';
+const logText = () => existsSync(join(work, 'meletiq.log')) ? readFileSync(join(work, 'meletiq.log'), 'utf8') : '';
 const ps = script => execFileSync('powershell', ['-NoProfile', '-Command', script], { encoding: 'utf8' }).trim();
-const exeCount = () => +ps(`@(Get-CimInstance Win32_Process -Filter "Name='PDFy.exe'" | Where-Object { $_.ExecutablePath -eq '${exe.replace(/'/g, "''")}' }).Count`);
+const exeCount = () => +ps(`@(Get-CimInstance Win32_Process -Filter "Name='Meletiq PDF.exe'" | Where-Object { $_.ExecutablePath -eq '${exe.replace(/'/g, "''")}' }).Count`);
 const launch = (args, extra = {}) => spawn(exe, args, { env: { ...env, ...extra }, stdio: 'ignore' });
 const exited = (child, ms) => new Promise(res => { if (child.exitCode !== null) return res(true); const t = setTimeout(() => res(false), ms); child.on('exit', () => { clearTimeout(t); res(true); }); });
 const tabs = page => page.eval(`[...document.querySelectorAll('.doc-tab .name')].map(n => n.textContent)`);

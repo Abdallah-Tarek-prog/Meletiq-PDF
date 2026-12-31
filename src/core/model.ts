@@ -5,7 +5,7 @@ import type { Analysis } from '../theme/engine';
 
 export type Kind =
   | 'highlight' | 'underline' | 'strikeout' | 'squiggly'
-  | 'ink' | 'rect' | 'ellipse' | 'line' | 'arrow' | 'polygon' | 'polyline' | 'cloud'
+  | 'ink' | 'rect' | 'ellipse' | 'diamond' | 'line' | 'arrow' | 'polygon' | 'polyline' | 'cloud'
   | 'text' | 'callout' | 'note' | 'stamp' | 'image' | 'measure' | 'redact' | 'whiteout' | 'link' | 'attachment' | 'math';
 
 export type ThemeMode = 'original' | 'light' | 'dark' | 'match';
@@ -44,6 +44,37 @@ export type PdfAction =
   | { kind: 'message'; text: string }
   | { kind: 'script'; js: string };
 
+/** How the head of an arrow looks. 'arrow' is an open one, 'crow' the "many" foot of a data diagram. */
+export type Tip = 'triangle' | 'triangle-outline' | 'arrow' | 'bar' | 'dot' | 'dot-outline' | 'diamond' | 'diamond-outline' | 'crow';
+
+/** One end of an arrow held by a shape. */
+export interface Bind {
+  id: string;
+  /** Where on the shape it aims: 0 to 1 across and up its box, before the box is turned. */
+  at: [number, number];
+  /** Space left between the shape's outline and the tip, in points. */
+  gap: number;
+}
+
+/** When and how an object shows up while presenting. Objects without one are there from the start. */
+export interface Anim {
+  /** Order on the page, from 1. Objects with the same step come together. */
+  step: number;
+  effect: 'appear' | 'fade' | 'draw' | 'grow';
+  ms: number;
+  start: 'click' | 'with' | 'after';
+}
+
+/** A pinned file that shows and plays in its place on the page: a video, or a lesson (see core/lesson.ts). */
+export interface Media {
+  kind: 'video' | 'lesson';
+  /** A video starts by itself, without sound, when its page comes into view. */
+  autoplay?: boolean;
+  loop?: boolean;
+  /** A video fills the whole page while it plays. */
+  full?: boolean;
+}
+
 export interface Annot {
   id: string;
   kind: Kind;
@@ -63,6 +94,10 @@ export interface Annot {
   text?: string;
   fontSize?: number;
   font?: FontFamily;
+  /** Which side the lines of a text box keep to. Unset follows the direction of the writing. */
+  align?: 'left' | 'center' | 'right';
+  /** Highlighted, underlined or struck words of a text box. See core/marks.ts. */
+  marks?: import('./marks').TextMark[];
   /** Any installed or added font, by name. When set, it wins over font. */
   fontName?: string;
   /** The text is Markdown, shown formatted once you click away. */
@@ -86,6 +121,8 @@ export interface Annot {
   url?: string;
   /** Rotation in degrees, counter-clockwise, around the centre of rect. */
   angle?: number;
+  /** How far its points have been turned since it was drawn. Only for lines, polygons and ink, which have no angle of their own. */
+  turned?: number;
   /** Drawn into the page itself on save instead of staying a movable annotation. */
   burn?: boolean;
   /**
@@ -97,8 +134,12 @@ export interface Annot {
   bend?: [number, number];
   /** Which ends carry an arrowhead. Arrows have one at the end unless this says otherwise. */
   heads?: 'none' | 'start' | 'end' | 'both';
+  /** What those heads look like. Filled triangles unless this says otherwise. */
+  tips?: { start?: Tip; end?: Tip };
   /** A polyline drawn as a smooth curve through its points, such as the control arrow. */
   smooth?: boolean;
+  /** Corner radius of a rectangle or diamond, in points. */
+  round?: number;
   /** Dashed or dotted outline. Solid when unset. */
   dash?: 'dash' | 'dot';
   field?: { type: 'text' | 'check' | 'radio' | 'dropdown' | 'list' | 'signature' | 'button'; name: string; /** A button's caption. */ label?: string; /** What a button does when pressed. */ action?: PdfAction; options?: string[]; /** What was filled in, before the form is saved. */ value?: string | boolean | string[] };
@@ -111,7 +152,36 @@ export interface Annot {
   importedFrom?: string;
   /** Existing annotation still drawn by the PDF engine. Only becomes ours when edited. */
   ghost?: boolean;
+  /** An existing annotation that became ours by being moved over another, as it was then. See core/stack.ts. */
+  restacked?: Annot;
+  /** How the engine drew it, and where, to show while only its place has changed. */
+  drawn?: { blob: Blob; rect: [number, number, number, number] };
+
+  // Changing any of these does not change how the object looks, so an existing annotation stays a ghost.
+  /** Its name in the list of objects. */
+  name?: string;
+  hidden?: boolean;
+  /** Cannot be chosen, moved or erased until it is unlocked. */
+  locked?: boolean;
+  /** The groups it is in, innermost first. */
+  groups?: string[];
+  /** The shapes the ends of a line, arrow or polyline are held by. */
+  binds?: { start?: Bind; end?: Bind };
+  anim?: Anim;
+  /** For an attachment that is shown on the page itself rather than as a pin. */
+  media?: Media;
+
+  /** The PDF flags it had in the file, when they were not the usual ones. */
+  flags?: number;
+  /**
+   * What the file already said about it. 'full': saved by this app and unchanged since, so every field
+   * here is exact. 'tags': only its name, groups, links, steps or flags are known. See core/records.ts.
+   */
+  filed?: 'full' | 'tags';
 }
+
+/** What is remembered about an annotation without changing it. */
+export type Tags = Pick<Annot, 'id' | 'name' | 'hidden' | 'locked' | 'groups' | 'binds' | 'anim' | 'media'>;
 
 export interface Reply { id: string; author: string; text: string; when: number }
 export type ReviewStatus = 'none' | 'accepted' | 'rejected' | 'completed' | 'cancelled';
@@ -133,14 +203,20 @@ export interface PageRef {
   ghostsLoaded?: boolean;  // Existing annotations have been read from the file.
   /** Existing annotations to mark flattened once read, after recovering unsaved work. */
   flatGhosts?: string[];
-  rev?: number;            // Goes up when annotations change, so thumbnails know to redraw.
+  /** Names, groups and the like to put back on existing annotations once read, after recovering unsaved work. */
+  ghostTags?: Record<string, Tags>;
+  rev?: number;           // Goes up when annotations change, so thumbnails know to redraw.
   /** What happens when this page is shown. Unset keeps what the file has; null removes it. */
   openAction?: PdfAction | null;
 }
 
 export interface Bookmark { id: string; pageId: string; title: string }
 
-export interface SaveAnnot extends Omit<Annot, 'image'> {
+export interface SaveAnnot extends Omit<Annot, 'image' | 'restacked' | 'drawn'> {
+  /** Only its place changed: the annotation in the file and its replies, in pdf.js id form, to move as they are. */
+  original?: string[];
+  /** What to write down about it besides the annotation itself. */
+  details?: import('./records').Details;
   /** The original look of a picture from another PDF app, placed as it is: a PDF and its page. */
   lookPdf?: ArrayBuffer;
   lookPage?: number;
@@ -173,6 +249,8 @@ export interface SavePage {
   hiddenText?: { x: number; y: number; w: number; h: number; text: string }[];
   /** Existing annotations, in pdf.js id form, to draw into the page and then remove. */
   flatten?: string[];
+  /** Existing annotations left as they are, except for their name, group, flags and the like. */
+  tags?: import('./records').GhostTag[];
   /** Unset keeps the page's own action; null removes it. */
   openAction?: PdfAction | null;
 }
@@ -183,7 +261,8 @@ export interface BuildOptions {
   encrypt?: { userPassword?: string; ownerPassword?: string; permissions?: Record<string, unknown> };
   stripMetadata?: boolean;
   metadata?: { title?: string; author?: string; subject?: string; keywords?: string };
-  compress?: { quality: number; maxSide: number };
+  /** smart: each picture in the smallest form that still looks the same. Otherwise all of them as JPEG. */
+  compress?: { quality: number; maxSide: number } | { smart: true };
   /** Set for extract and split, which should not carry the whole file's outline or forms. */
   dropDocLevel?: boolean;
   removePassword?: boolean;

@@ -3,13 +3,16 @@
 import { zipSync, type Zippable } from 'fflate';
 import { openPdf, PdfOpenError } from './core/engine';
 import { annotBounds, headsOf, noteRect, remapAnnot } from './core/geometry';
-import { buildFile, inspectFile } from './core/jobs';
-import { placeBox, toPdf, uid, type Annot, type BuildOptions, type ImageAsset, type Kind, type PageRef, type PdfAction } from './core/model';
+import { buildFile, inspectFile, SaveDeclined, SaveProblem, type OtherWay } from './core/jobs';
+import { canChange, cloneAnnots, scaleObject, type Edit } from './core/objects';
+import { placeBox, toPdf, uid, type Annot, type BuildOptions, type ImageAsset, type Kind, type PageRef, type PdfAction, type Tip } from './core/model';
 import { Session } from './core/session';
+import { canStack, restack, STACK_MOVES, type StackMove } from './core/stack';
 import { compareFiles, diffWords } from './features/compare';
 import { exportDocx, exportHtml, exportImages, exportPptx, exportText, exportXlsx, linesOf, toParagraphs, withSavedPdf, type Progress } from './features/convert';
 import { addBates, addHeaderFooter, addWatermark, type Pos } from './features/decor';
 import { applyRedactions, applyTheme, assetFromBlob, convertAllImages, convertPages, cropImageAnnot, ensureAnalysis, fitSize, makeImageAnnot, samplePageColour, snipRegion } from './features/images';
+import { copyPicture, findPicture, type FoundPicture } from './features/copyImage';
 import { convertImageFile, isDicom, isHeic, readableImage } from './features/decoders';
 import { detectFields } from './features/detect';
 import { runBatch } from './features/batch';
@@ -20,10 +23,11 @@ import { runOcr } from './features/ocr';
 import { printPdf } from './features/print';
 import { addRecent, dropJournal, listJournals, loadAsset, rememberHandle, restoreAnnots, saveJournal, type Journal } from './features/recovery';
 import { exportXfdf, importXfdf } from './features/xfdf';
+import { looksToRead, readLooks } from './features/looks';
 import { confirmSameFile, locateFile, locateHandle, locationProblem, readableHandle } from './features/location';
 import { THEME_STYLES } from './theme/presets';
 import { alertDialog, askPassword, cameraDialog, confirmDialog, formDialog, openDialog, progressDialog, signatureDialog, type Field, type ProgressHandle } from './ui/dialogs';
-import { $, baseName, clear, downloadBlob, h, icon, parseRanges, pickFiles, reportError, safe, toast } from './ui/dom';
+import { $, baseName, clear, downloadBlob, h, icon, logError, logNote, logStep, parseRanges, pickFiles, reportError, safe, toast } from './ui/dom';
 import { ImageBar, pasteMode } from './ui/imagebar';
 import { getSettings, lastPage, onSettings, rememberPage, saveSettings } from './core/settings';
 import { closeMenu, showMenu, type MenuItem } from './ui/menu';
@@ -32,12 +36,16 @@ import { fitMarkdown } from './study/box';
 import { mathBoxSize, texToSvg } from './study/math';
 import { closeDictionary } from './study/dictpopup';
 import { closeWordLayer, reattachWordLayer } from './study/readpicture';
-import { colourButton } from './ui/colorpicker';
+import { colourButton, pickFromScreen } from './ui/colorpicker';
 import { fontButton } from './ui/fontpicker';
 import { closeVoicePlayer, recordVoice, showVoicePlayer } from './ui/voice';
+import { SpeechBar } from './ui/speechbar';
+import type { Passage } from './speech/reader';
+import type { Box } from './speech/pagetext';
 import { closeVideoPlayer, recordVideo, showVideoPlayer, videoExtension } from './ui/video';
 import { Panels, type PanelId } from './ui/panels';
 import { closeDropdown, showDropdown, ToolRow, windowButtons, type ChromeHooks, type Cmd } from './ui/chrome';
+import { actionSections, addSearchWords, everyTool, insertSections, toolbar } from './ui/menus';
 import { createDocumentDialog, insertPageDialog, makePaperPdf } from './ui/createdoc';
 import { PageEditor } from './ui/pageeditor';
 import { Home, type HomeFile } from './ui/home';
@@ -46,17 +54,32 @@ import { maybeShowGuide, showGuide } from './ui/guide';
 import { addClosed, listClosed, listCollections, listItems, moveCollectionFile, rememberTabOrder, removeClosed, updateCollection, type ClosedFile, type Collection } from './features/library';
 import { keyLabel, match, shortcutsDialog } from './ui/shortcuts';
 import { applyUiTheme, currentUiTheme, UI_THEMES } from './ui/themes';
-import { DASHABLE, isReadingTool, REST_TOOL, Tools, type Tool } from './view/tools';
+import { DASHABLE, isReadingTool, REST_TOOL, ROUNDABLE, Tools, type Tool } from './view/tools';
+import { ARRANGE, canPick, type Arrange } from './view/diagram';
 import { installGestures } from './view/gestures';
 import { toScreen, viewportFor } from './core/model';
 import { Viewer, type PageView, type TabViewState } from './view/viewer';
+import { pageColourAt } from './view/pageColour';
 import { loadGhosts } from './view/widgets';
-import { closeScripts, describeAction, fileOpenAction, installScripts, pageInView, rememberSaved } from './features/scripts';
+import { closeScripts, describeAction, fileOpenAction, fingerprint, installScripts, pageInView, rememberSaved } from './features/scripts';
 import { actionDialog } from './ui/actions';
+import { showAddSpace } from './ui/addSpace';
+import { showRescale } from './ui/rescale';
+import { showFigures } from './ui/figures';
+import { openExcalidraw, pasteExcalidraw } from './ui/figureFiles';
+import { changeDetails } from './ui/layerlist';
+import { present, presenting } from './ui/present';
+import { editMedia, insertLesson, insertVideo } from './ui/mediaEditor';
+import { pinnedBlob } from './features/media';
+import { angleControl, barPlace, numberField, section, SelectionBar } from './ui/selectionbar';
+import { TabArrows } from './ui/tabArrows';
+import { onSelectedText } from './ui/textmenu';
+import { toolMenu } from './ui/toolbarEditor';
+import { setupPageVideo, showPageVideo, pageVideoInView, pageVideosSaved } from './features/pageVideo';
 import { readWorkspace, writeWorkspace, type Workspace } from './features/workspace';
 
 
-const COLOURS = ['#111111', '#d92d20', '#f79009', '#ffd400', '#0b8a4f', '#1a56db', '#7a5af8', '#ffffff'];
+const COLOURS = { '#111111': 'Black', '#d92d20': 'Red', '#f79009': 'Orange', '#ffd400': 'Yellow', '#0b8a4f': 'Green', '#1a56db': 'Blue', '#7a5af8': 'Violet', '#ffffff': 'White' };
 const STAMPS: [string, string][] = [['APPROVED', '#0b8a4f'], ['REJECTED', '#d92d20'], ['DRAFT', '#1a56db'], ['FINAL', '#0b8a4f'], ['CONFIDENTIAL', '#d92d20'], ['REVIEWED', '#7a5af8'], ['VOID', '#d92d20'], ['COPY', '#475467'], ['FOR COMMENT', '#b54708']];
 const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const PDF_TYPES: FilePickerType[] =[{ description: 'PDF document', accept: { 'application/pdf': ['.pdf'] } }];
@@ -69,12 +92,13 @@ function supportsStyle(a: Annot, key: string): boolean {
     case 'color': return a.kind !== 'image';
     case 'opacity': return true;
     case 'width': return !['highlight', 'text', 'note', 'stamp', 'image', 'math'].includes(a.kind);
-    case 'fill': return ['rect', 'ellipse', 'polygon', 'cloud', 'text', 'callout'].includes(a.kind) && !a.markdown;
+    case 'fill': return ['rect', 'ellipse', 'diamond', 'polygon', 'cloud', 'text', 'callout'].includes(a.kind) && !a.markdown;
+    case 'round': return ROUNDABLE.has(a.kind) && !a.field;
     case 'fontSize': return text || !!a.markdown || a.kind === 'math';
-    case 'font': case 'fontName': case 'bold': case 'italic': case 'textColor': return text;
+    case 'font': case 'fontName': case 'bold': case 'italic': case 'textColor': case 'align': return text;
     case 'mdTheme': return !!a.markdown;
     case 'dash': return DASHABLE.has(a.kind) && !a.field;
-    case 'heads': return a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline';
+    case 'heads': case 'tips': return a.kind === 'line' || a.kind === 'arrow' || a.kind === 'polyline';
     default: return false;
   }
 }
@@ -84,11 +108,14 @@ function canFlatten(a: Annot): boolean {
   return !a.flat && !a.field && !['link', 'attachment', 'redact'].includes(a.kind);
 }
 
+/** Marks that belong to the text under them. */
+const TEXT_MARKS: ReadonlySet<Kind> = new Set<Kind>(['highlight', 'underline', 'strikeout', 'squiggly']);
+
 /** The kinds offered by "Flatten some", in plain words. */
 const FLATTEN_GROUPS: readonly { key: string; label: string; kinds: readonly Kind[] }[] = [
   { key: 'ink', label: 'Pen and marker drawings', kinds: ['ink'] },
   { key: 'lines', label: 'Lines and arrows', kinds: ['line', 'arrow', 'polyline'] },
-  { key: 'shapes', label: 'Boxes, ovals, polygons and clouds', kinds: ['rect', 'ellipse', 'polygon', 'cloud', 'whiteout'] },
+  { key: 'shapes', label: 'Boxes, ovals, diamonds, polygons and clouds', kinds: ['rect', 'ellipse', 'diamond', 'polygon', 'cloud', 'whiteout'] },
   { key: 'text', label: 'Text boxes, callouts and equations', kinds: ['text', 'callout', 'math'] },
   { key: 'marks', label: 'Highlights and text marks', kinds: ['highlight', 'underline', 'strikeout', 'squiggly'] },
   { key: 'pictures', label: 'Pictures, stamps and signatures', kinds: ['image', 'stamp'] },
@@ -102,6 +129,12 @@ function styleTool(a: Annot): Tool | null {
   if (a.kind === 'measure') return a.measureType === 'area' ? 'area' : a.measureType === 'perimeter' ? 'perimeter' : 'distance';
   return ['image', 'math', 'attachment', 'whiteout', 'redact', 'link'].includes(a.kind) ? null : a.kind as Tool;
 }
+/** Tools that draw an arrowhead, and the heads to choose from. */
+const HEAD_TOOLS: string[] = ['arrow', 'curve-arrow', 'double-arrow', 'control-arrow'];
+const TIP_NAMES: Record<Tip, string> = {
+  triangle: 'Triangle', 'triangle-outline': 'Triangle, outline', arrow: 'Open arrow', bar: 'Bar', dot: 'Dot', 'dot-outline': 'Dot, outline',
+  diamond: 'Diamond', 'diamond-outline': 'Diamond, outline', crow: 'Crow’s foot',
+};
 const TOOL_HINTS: Partial<Record<Tool, string>> = {
   hand: 'Drag over text to select it, or blank space to pan. Hold Space to pan anywhere; Ctrl+drag selects objects.',
   snip: 'Drag over any area of the page. It is converted to the opposite theme.',
@@ -159,7 +192,16 @@ function saveSplitLayout(v: SplitLayout) {
 
 interface DocumentPane {
   viewer: Viewer; tools: Tools; imageBar: ImageBar; el: HTMLElement; header: HTMLElement;
-  tabs: HTMLElement; empty: HTMLElement; session: Session | null; mode: 'view' | 'edit';
+  tabs: HTMLElement; arrows: TabArrows; empty: HTMLElement; session: Session | null; mode: 'view' | 'edit';
+}
+
+/** Documents that are closed together. */
+interface CloseBatch {
+  sessions: Session[];
+  /** "Save all" was chosen, which answers for every document after that one too. */
+  saveAll: boolean;
+  /** Documents already settled, with the revision whose edits the user chose to drop, or null when nothing is dropped. */
+  agreed: Map<Session, number | null>;
 }
 
 export class App {
@@ -203,6 +245,8 @@ export class App {
   private splitButton = h('button', { class: 'icon-btn tab-split', title: 'View PDFs side by side', 'aria-label': 'Side by side', 'aria-pressed': 'false', onclick: () => this.toggleSplitView() }, icon('compareHold', 16));
   private saves = new Map<Session, { promise: Promise<boolean>; again: boolean; saveAs: boolean }>();
   private closing = new Map<Session, Promise<void>>();
+  private closingGroup: { batch: CloseBatch; done: Promise<boolean> } | null = null;
+  private exitRun: Promise<boolean> | null = null;
   private reloads = new Map<Session, Promise<void>>();
   private styleChanges: Promise<void> = Promise.resolve();
   viewer!: Viewer;
@@ -213,11 +257,19 @@ export class App {
 
   private tabsEl = this.makeTabs();
   private draggedTab: Session | null = null;
-  private styleBar = h('div', { class: 'style-bar', 'aria-label': 'Style' });
+  private bar = new SelectionBar();
+  private styleBar = this.bar.el;
+  private titlebar = h('header', { class: 'titlebar' });
+  /** Shown beside the logo while the style bar takes the place of the file name. */
+  private titleDirty = h('span', { class: 'title-dirty', role: 'img', hidden: true });
+  /** The empty part of the title bar before the window buttons, to move the window by. */
+  private titleGrab = h('span', { class: 'title-grab' });
   private startEl = h('div', { class: 'start' });
   home!: Home;
   /** The Home screen is showing over the open documents. */
   private showingHome = false;
+  /** The page itself is on screen: no Home, page editor or presentation over it, and the window is showing. */
+  private seen = false;
   private homeBtn = h('button', { class: 'icon-btn tab-home', title: 'Home: recent files, recently closed and collections', 'aria-label': 'Home', onclick: () => this.toggleHome() }, icon('home', 15));
   private pageInput = h('input', { class: 'page-input', 'aria-label': 'Page number', inputmode: 'numeric' });
   private pageTotal = h('span', null, '');
@@ -235,7 +287,7 @@ export class App {
       { icon: 'newDoc', label: 'Create document', title: 'Blank, lined, grid or dotted pages, or a PDF from pictures', key: 'new', run: () => this.createDocument() },
     ] }] }, this.chromeHooks),
   }, icon('plus', 15));
-  private chromeHooks: ChromeHooks = { hasDoc: () => !!this.session, keyFor: id => keyLabel(id) };
+  private chromeHooks: ChromeHooks = { hasDoc: () => !!this.session, keyFor: id => keyLabel(id), arrange: (c, x, y) => toolMenu(this, c, x, y) };
   private row = new ToolRow(this.chromeHooks, 'Tools');
   private cmd!: Record<string, Cmd>;
   private journalTimers = new Map<Session, number>();
@@ -244,14 +296,13 @@ export class App {
   private stampLabel = 'APPROVED';
   private signature: Annot['image'] | null = null;
   private measure = this.loadMeasure();
-  private speaking = false;
-  /** Each Read aloud gets a number, so a stopped one never starts talking again when its page text arrives. */
-  private speechRun = 0;
-  /** The sentence being spoken now, so Stop can end its wait. */
-  private speechWait: { run: number; done: () => void } | null = null;
-  private speechBar = h('div', { class: 'status-pill speech-bar', role: 'status', hidden: true },
-    icon('speak', 14), h('span', null, 'Reading aloud'),
-    h('button', { class: 'btn small', title: 'Stop reading (Escape)', onclick: () => this.stopReading() }, 'Stop'));
+  /** Read aloud: its bar, and the reader behind it. */
+  private speech = new SpeechBar({
+    changed: () => { if (this.cmd) this.syncRibbon(); },
+    passage: (now, before, jumped) => this.followReading(now, before, jumped),
+    pageNumber: p => (this.session?.indexOfPage(p) ?? -1) + 1,
+  });
+  private speechBar = this.speech.el;
   reading: 'normal' | 'night' | 'sepia' = 'normal';
   study!: Study;
 
@@ -266,15 +317,16 @@ export class App {
     this.imageBar = new ImageBar(this.viewer, () => this.deleteSelection(), () => {
       this.cropTarget = this.viewer.selection;
       this.tools.setTool('crop-image');
-    });
+    }, e => this.stackMenu(e), () => angleControl(this.panes[0].tools));
     this.study = new Study(this);
     this.cmd = this.defineCommands();
 
-    const leftHeader = h('div', { class: 'pane-tabbar active', 'data-pane': '0' }, this.homeBtn, this.tabsEl, this.addBtn, this.splitButton);
+    const leftArrows = new TabArrows(this.tabsEl);
+    const leftHeader = h('div', { class: 'pane-tabbar active', 'data-pane': '0' }, this.homeBtn, leftArrows.el, this.tabsEl, this.addBtn, this.splitButton);
     const leftPane = h('div', { class: 'stage document-pane active', 'data-pane': '0', role: 'region', 'aria-label': 'Left document pane' }, viewerEl);
     const empty = this.emptyPane(0);
     leftPane.append(empty);
-    this.panes.push({ viewer: this.viewer, tools: this.tools, imageBar: this.imageBar, el: leftPane, header: leftHeader, tabs: this.tabsEl, empty, session: null, mode: 'view' });
+    this.panes.push({ viewer: this.viewer, tools: this.tools, imageBar: this.imageBar, el: leftPane, header: leftHeader, tabs: this.tabsEl, arrows: leftArrows, empty, session: null, mode: 'view' });
     this.tightControls.observe(leftPane);
     this.bindPaneFocus(0);
     this.installPdfScripts();
@@ -284,15 +336,14 @@ export class App {
     this.documentWorkspace = h('div', { class: 'document-workspace' }, this.documentPanes);
 
     // One shared toolbar follows the selected document pane.
+    this.titlebar.append(h('div', { class: 'brand' }, h('img', { src: 'brand/app-icon.svg', width: 20, height: 20, alt: '' }), h('span', null, 'Meletiq PDF')),
+      this.titleDirty, this.titleText, h('span', { class: 'title-grab' }), this.titleGrab, ...[windowButtons(() => this.syncReading())].filter(b => b !== null));
     root.append(
-      h('header', { class: 'titlebar' },
-        h('div', { class: 'brand' }, h('img', { src: 'brand/app-icon.svg', width: 20, height: 20, alt: '' }), h('span', null, 'Meletiq PDF')),
-        this.titleText,
-        windowButtons()),
+      this.titlebar,
       h('div', { class: 'toolbar' }, this.row.el),
       h('main', { class: 'workspace' }, this.panels.host, this.documentWorkspace, this.pageEditor.el),
     );
-    leftPane.append(this.startEl, this.styleBar,
+    leftPane.append(this.startEl,
         this.pageControls = h('div', { class: 'page-pill', role: 'group', 'aria-label': 'Page' },
           h('button', { class: 'icon-btn small', title: 'Previous page', 'aria-label': 'Previous page', onclick: () => this.viewer.goTo(this.viewer.current - 1) }, icon('chevLeft', 14)),
           this.pageInput, h('span', { class: 'of' }, '/'), this.pageTotal,
@@ -326,10 +377,21 @@ export class App {
     this.buildSelBar();
     this.refresh();
     void this.drawStart();
+    setupPageVideo(this);
     this.ready = this.checkRecovery().then(() => this.restoreWorkspace()).catch(err => console.warn('Recovery', err)).finally(() => {
       this.restoringWorkspace = false; this.scheduleWorkspace(); void maybeShowGuide(); void this.collectionsChanged();
     });
     setInterval(() => this.updateMemory(), 3000);
+  }
+
+  /** Opens the file beside the current one, in the order of the tab bar. After the last comes the first. */
+  stepTab(step: -1 | 1, pane = this.activePane) {
+    const list = this.sessions.filter(s => (this.paneOf.get(s) ?? 0) === pane);
+    if (!list.length) return;
+    const at = list.indexOf(this.panes[pane].session!);
+    const next = list[at < 0 ? 0 : (at + step + list.length) % list.length];
+    this.hideHome();
+    this.activate(next);
   }
 
   private makeTabs() {
@@ -370,9 +432,10 @@ export class App {
     const pane = this.panes[index];
     this.viewer = pane.viewer; this.tools = pane.tools; this.imageBar = pane.imageBar; this.session = pane.session;
     this.showingHome = false;
-    pane.el.append(this.startEl, this.styleBar, this.pageControls, this.zoomControls, this.statusMsg, this.speechBar);
+    pane.el.append(this.startEl, this.pageControls, this.zoomControls, this.statusMsg, this.speechBar);
     this.mode = pane.mode; this.setMode(pane.mode);
     this.panels.attach(this.session); this.pageEditor.attach(); this.imageBar.sync();
+    pageVideoInView();
     this.zoomInput.value = `${Math.round(this.viewer.scale * 100)}%`;
     this.selBar.hidden = true;
     // Keep the tab under a pointer or keyboard event in the DOM until its action has run.
@@ -385,7 +448,7 @@ export class App {
       const tabs = this.makeTabs(); tabs.setAttribute('aria-label', 'Right documents');
       const viewerElement = h('div', { class: 'viewer', tabindex: 0, 'aria-label': 'Right document' });
       const viewer = new Viewer(viewerElement, this.tabViewStates), tools = new Tools(viewer);
-      const imageBar = new ImageBar(viewer, () => this.deleteSelection(), () => { this.cropTarget = viewer.selection; tools.setTool('crop-image'); });
+      const imageBar = new ImageBar(viewer, () => this.deleteSelection(), () => { this.cropTarget = viewer.selection; tools.setTool('crop-image'); }, e => this.stackMenu(e), () => angleControl(tools));
       const home = h('button', { class: 'icon-btn tab-home', title: 'Home', 'aria-label': 'Home in right pane', onclick: () => this.toggleHome() }, icon('home', 15));
       const add = h('button', { class: 'icon-btn tab-add', title: 'Open or create a document in the right pane', 'aria-label': 'Open or create in right pane', onclick: () => showDropdown(add, { sections: [{ name: 'New tab', items: [
         { icon: 'open', label: 'Browse file', run: () => this.openDialog() },
@@ -399,10 +462,11 @@ export class App {
           { icon: 'fitWidth', label: 'Equal sizes', title: 'Share the space half and half', run: () => this.resetSplitSize() },
           { icon: 'close', label: 'Back to one pane', title: 'Merge the tabs into one pane. Nothing is closed', run: () => this.toggleSplitView() },
         ] }] }, this.chromeHooks) }, icon('splitSide', 15));
-      const header = h('div', { class: 'pane-tabbar', 'data-pane': '1' }, home, tabs, add, layoutBtn);
+      const arrows = new TabArrows(tabs, ' in right pane');
+      const header = h('div', { class: 'pane-tabbar', 'data-pane': '1' }, home, arrows.el, tabs, add, layoutBtn);
       const empty = this.emptyPane(1);
       const el = h('div', { class: 'stage document-pane', 'data-pane': '1', role: 'region', 'aria-label': 'Right document pane' }, viewerElement, empty);
-      const pane: DocumentPane = { viewer, tools, imageBar, el, header, tabs, empty, session: null, mode: 'view' };
+      const pane: DocumentPane = { viewer, tools, imageBar, el, header, tabs, arrows, empty, session: null, mode: 'view' };
       this.panes.push(pane); this.tightControls.observe(pane.el); this.bindPaneFocus(1); this.wireViewer(pane); this.study.watchViewer(viewer);
       const col = h('div', { class: 'pane-col', 'data-pane': '1' }, h('div', { class: 'tabstrip' }, header), el);
       this.paneCols.push(col);
@@ -644,9 +708,10 @@ export class App {
       imageBar.sync(); tools.syncCursor();
     };
     installGestures(v, { drawsWith: type => tools.drawsWith(type), cancelDrawing: () => tools.cancel() });
-    v.hooks.onShown = (s, i) => pageInView(s, i);
+    v.hooks.onShown = (s, i) => { pageInView(s, i); if (v === this.viewer) pageVideoInView(); };
     v.hooks.onPage = i => {
       if (v.session) pageInView(v.session, i);
+      if (v === this.viewer) pageVideoInView();
       if (v === this.viewer) { this.pageInput.value = String(i + 1); this.panels.change('page'); this.syncBookmarks(); }
       const s = v.session;
       if (s?.handle) {
@@ -685,23 +750,38 @@ export class App {
       measure: () => this.measure,
       author: () => this.authorName(),
     };
-    v.scroller.addEventListener('scroll', () => { imageBar.sync(); this.selBar.hidden = true; closeMenu(); }, { passive: true });
+    v.scroller.addEventListener('scroll', () => {
+      imageBar.sync();
+      // The page did not move on screen, so what a click just opened stays.
+      if (v.wasHeld()) return;
+      this.selBar.hidden = true; closeMenu();
+    }, { passive: true });
     v.scroller.addEventListener('contextmenu', e => safe((ev: MouseEvent) => this.onPageMenu(ev), 'That menu')(e));
     v.scroller.addEventListener('wheel', () => { if (this.panes[this.activePane] !== pane) this.focusPane(this.panes.indexOf(pane)); }, { capture: true, passive: true });
     v.scroller.addEventListener('scroll', () => this.scheduleWorkspace(), { passive: true });
-    v.scroller.addEventListener('pointerup', () => setTimeout(() => { if (v === this.viewer) this.showSelBar(); }, 0));
+    // A right-click has its own menu with the same choices, so the quick bar stays out of its way.
+    v.scroller.addEventListener('pointerup', e => { if (e.button !== 2) setTimeout(() => { if (v === this.viewer) this.showSelBar(); }, 0); });
   }
 
   private wire() {
     this.wireViewer(this.panes[0]);
-    onSettings(() => { for (const pane of this.panes) pane.tools.syncCursor(); this.syncRibbon(); this.refresh(false); this.scheduleWorkspace(); });
+    onSettings(settings => {
+      for (const pane of this.panes) {
+        pane.tools.syncCursor();
+        pane.viewer.setLowMemoryRendering(settings.lowMemoryRendering);
+        pane.viewer.refreshScrolling();
+      }
+      this.syncRibbon(); this.refresh(false); this.scheduleWorkspace();
+      // The controls for pictures are in the style bar or beside the picture, by where that bar sits.
+      for (const pane of this.panes) pane.imageBar.sync();
+    });
     document.addEventListener('pointermove', e => { this.pointer = { x: e.clientX, y: e.clientY }; }, { capture: true, passive: true });
     document.addEventListener('pointerleave', () => { this.pointer = null; });
     window.addEventListener('blur', () => { this.pointer = null; void this.persistWorkspace(); });
-    document.addEventListener('visibilitychange', () => { if (document.hidden) void this.persistWorkspace(); });
+    document.addEventListener('visibilitychange', () => { this.syncReading(); if (document.hidden) void this.persistWorkspace(); });
     this.pageInput.addEventListener('change', () => {
       const n = parseInt(this.pageInput.value, 10);
-      if (Number.isFinite(n)) this.viewer.goTo(n - 1, 0, true);
+      if (Number.isFinite(n)) this.viewer.goTo(n - 1);
       this.viewer.scroller.focus();
     });
     this.pageInput.addEventListener('keydown', e => {
@@ -767,13 +847,14 @@ export class App {
   }
 
   private buildSelBar() {
-    const act = (ic: string, title: string, run: () => void) => h('button', {
+    const act = (ic: string, title: string, run: () => unknown) => h('button', {
       class: 'ib-btn', title, 'aria-label': title,
       onmousedown: (e: Event) => e.preventDefault(), // Keeps the text selected while clicking.
-      onclick: safe(() => { run(); this.selBar.hidden = true; }, title),
+      onclick: safe(() => { const done = run(); this.selBar.hidden = true; return done; }, title),
     }, icon(ic, 16));
     this.selBar.append(
       act('book', `Look up this word (${keyLabel('lookup')})`, () => this.study.lookupSelection()),
+      act('speak', 'Read aloud from here', () => this.readAloud(this.selectionSpot())),
       act('highlight', 'Highlight', () => this.tools.markSelection('highlight')),
       act('underline', 'Underline', () => this.tools.markSelection('underline')),
       act('strike', 'Strikeout', () => this.tools.markSelection('strikeout')),
@@ -785,35 +866,79 @@ export class App {
     document.addEventListener('selectionchange', () => { if (window.getSelection()?.isCollapsed) this.selBar.hidden = true; });
   }
 
-  /** Lines up the selected objects on their shared edge or middle. */
-  private align(how: 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom') {
-    const chosen = this.viewer.selectedAnnots();
-    const s = this.session;
-    if (!chosen || !s || chosen.annots.length < 2) return;
-    const vp = viewportFor(chosen.page, 1);
-    const boxes = chosen.annots.map(a => {
-      const b = annotBounds(a);
-      const p0 = toScreen(vp, b[0], b[1]), p1 = toScreen(vp, b[2], b[3]);
-      return { a, x0: Math.min(p0[0], p1[0]), x1: Math.max(p0[0], p1[0]), y0: Math.min(p0[1], p1[1]), y1: Math.max(p0[1], p1[1]) };
-    });
-    const minX = Math.min(...boxes.map(b => b.x0)), maxX = Math.max(...boxes.map(b => b.x1));
-    const minY = Math.min(...boxes.map(b => b.y0)), maxY = Math.max(...boxes.map(b => b.y1));
-    const det = vp.m[0] * vp.m[3] - vp.m[1] * vp.m[2];
-    const pairs = boxes.map(b => {
-      const dx = how === 'left' ? minX - b.x0 : how === 'right' ? maxX - b.x1 : how === 'center' ? (minX + maxX) / 2 - (b.x0 + b.x1) / 2 : 0;
-      const dy = how === 'top' ? minY - b.y0 : how === 'bottom' ? maxY - b.y1 : how === 'middle' ? (minY + maxY) / 2 - (b.y0 + b.y1) / 2 : 0;
-      const px = (vp.m[3] * dx - vp.m[2] * dy) / det, py = (vp.m[0] * dy - vp.m[1] * dx) / det;
-      const r = b.a.rect;
-      const { ghost: _g, ...rest } = b.a;
-      return { before: b.a, after: remapAnnot(rest as Annot, r, [r[0] + px, r[1] + py, r[2] + px, r[3] + py]) };
-    });
-    s.replaceMany(chosen.page, pairs, 'Align objects');
+  /** The ways to line up and space out the selected objects, where a group counts as one. */
+  private arrangeItems(): MenuItem[] {
+    const can = this.tools.together();
+    return (Object.keys(ARRANGE) as Arrange[]).map(how => ({ label: ARRANGE[how], disabled: how === 'across' || how === 'down' ? !can.space : !can.align, run: () => this.tools.arrange(how) }));
+  }
+
+  /** Group, ungroup, lock, hide and put upright, for the right-click menu. Only what would change something. */
+  private togetherItems(annots: Annot[]): MenuItem[] {
+    const can = this.tools.together(), angle = this.tools.angle();
+    return [
+      ...(can.group ? [{ label: 'Group', icon: 'group', key: keyLabel('group'), run: () => this.tools.group() }] : []),
+      ...(can.ungroup ? [{ label: 'Ungroup', icon: 'ungroup', key: keyLabel('ungroup'), run: () => this.tools.ungroup() }] : []),
+      ...(angle && angle.now !== 0 ? [{ label: 'Put upright', icon: 'upright', run: () => this.tools.straightenUp() }] : []),
+      ...(annots.some(canStack) ? [
+        { label: 'Lock', icon: 'lock', run: () => this.tagSelection({ locked: true }, 'Lock') },
+        { label: 'Hide', run: () => this.tagSelection({ hidden: true }, 'Hide') },
+      ] : []),
+    ];
+  }
+
+  /** Locks, unlocks or hides the selected objects. The Layers panel lists them all, to bring them back. */
+  private tagSelection(details: { locked?: boolean; hidden?: boolean }, label: string) {
+    const chosen = this.viewer.selectedAnnots(), s = this.session;
+    if (!chosen || !s) return;
+    s.replaceMany(chosen.page, changeDetails(chosen.page.annots, chosen.annots.map(a => a.id), details), label);
+    if (details.hidden) this.viewer.select(null);
+    if (details.hidden || details.locked) toast(details.hidden ? 'Hidden. Show it again in the Layers panel.' : 'Locked. Unlock it in the Layers panel.', 'info');
+    this.onSelection();
+  }
+
+  /** Takes a colour from the screen, for the selected objects or the tool in hand. */
+  private async pickColour() {
+    const color = await pickFromScreen();
+    if (!color) return;
+    if (this.viewer.selection || this.tools.drawingTool()) await this.applyStyle({ color, ...(this.tools.tool === 'text' || this.tools.tool === 'callout' ? { textColor: color } : {}) });
+    else toast(`${color} is now first under Recent wherever you choose a colour.`, 'ok');
+  }
+
+  /** Moves the selected objects over or under the others on their page. */
+  private stackSelection(move: StackMove) {
+    const chosen = this.viewer.selectedAnnots(), s = this.session;
+    if (!chosen || !s) return;
+    const { page, annots } = chosen;
+    if (!annots.some(canStack)) { toast('Form fields always stay on top, and white-out stays part of the page underneath.', 'info'); return; }
+    const go = () => {
+      if (!this.sessions.includes(s) || !s.pages.includes(page)) return;
+      if (!s.restack(page, annots, move)) toast(move === 'front' || move === 'forward' ? 'Nothing is over it.' : 'Nothing is under it.', 'info');
+      else if (this.session === s) this.onSelection();
+    };
+    // Objects the engine can no longer draw in place are read exactly as they look first.
+    const unread = looksToRead(page, annots, move);
+    if (unread.length) void readLooks(s, page, unread).then(go); else go();
+  }
+
+  /** The four order commands for the selection, greyed out when they would change nothing. */
+  private stackItems(): MenuItem[] {
+    const chosen = this.viewer.selectedAnnots(), ids = new Set(chosen?.annots.map(a => a.id));
+    const icons: Record<StackMove, string> = { front: 'toFront', forward: 'forward', backward: 'backward', back: 'toBack' };
+    return (Object.keys(STACK_MOVES) as StackMove[]).map(move => ({
+      label: STACK_MOVES[move], icon: icons[move], key: keyLabel(`stack-${move}`),
+      disabled: !chosen || !restack(chosen.page.annots, ids, move), run: () => this.stackSelection(move),
+    }));
+  }
+
+  private stackMenu(e: MouseEvent) {
+    const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    showMenu(r.left, r.bottom, this.stackItems());
   }
 
   onSelection() {
     this.imageBar.sync();
-    this.drawStyleBar();
     this.syncRibbon();
+    this.panels.change('selection');
   }
 
   // ---- Ribbon ----
@@ -827,10 +952,12 @@ export class App {
       on: () => this.tools.tool === t,
       run: () => this.tools.setTool(this.tools.tool === t ? REST_TOOL : t),
     });
-    const act = (ic: string, label: string, run: () => unknown, title?: string, needsDoc = true, extra: Partial<Cmd> = {}): Cmd => ({ icon: ic, label, run, title, needsDoc, ...extra });
+    const act = (ic: string, label: string, run: () => unknown, title?: string, needsDoc = true, extra: Partial<Cmd> = {}): Cmd => ({ icon: ic, label, run: () => { logStep(label); return run(); }, title, needsDoc, ...extra });
     const panel = (id: PanelId, ic: string, label: string, title: string, key?: string): Cmd => ({
       icon: ic, label, title, key, needsDoc: false, on: () => this.panels.active === id, run: () => this.panels.toggle(id),
     });
+    const order = (move: StackMove, ic: string, title: string): Cmd => act(ic, STACK_MOVES[move], () => this.stackSelection(move), `${title}. Choose the objects on the page first`, true,
+      { key: `stack-${move}`, off: () => !this.viewer.selection });
     const C: Record<string, Cmd> = {
       // Files
       open: act('open', 'Open', () => this.openDialog(), 'Open a PDF, image or Office file', false, { key: 'open' }),
@@ -853,9 +980,10 @@ export class App {
       bookmarkPage: act('bookmarkAdd', 'Bookmark page', () => this.toggleBookmark(), 'Bookmark this page, or remove its bookmark', true, { key: 'bookmark', on: () => this.isBookmarked() }),
       outlinePanel: panel('outline', 'outline', 'Outline', 'Table of contents and bookmarks'),
       commentsPanel: panel('comments', 'comments', 'Comments', 'Every comment and markup in the document'),
+      layersPanel: panel('layers', 'layers', 'Layers', 'Objects on this page: order, hide, lock, rename and animate'),
       searchPanel: panel('search', 'search', 'Search', 'Find words in the document', 'find'),
       // Edit tools, in Xodo's order
-      pan: tool('hand', 'hand', 'Pan', 'pan', 'Select text, move objects, or drag blank space to pan. Hold Space to pan over text'),
+      pan: tool('hand', 'hand', 'Pan', 'pan', 'Select text, also in text boxes, move objects, or drag blank space to pan. A text box moves by its edge. Hold Space to pan over text'),
       sticky: tool('note', 'sticky', 'Sticky', 'sticky', 'Sticky note comment', ['Note']),
       highlight: tool('highlight', 'highlight', 'Highlight', 'highlight'),
       underline: tool('underline', 'underline', 'Underline', 'underline'),
@@ -873,6 +1001,8 @@ export class App {
       callout: tool('callout', 'callout', 'Callout'),
       square: tool('rect', 'rect', 'Square', 'square', undefined, ['Rectangle']),
       oval: tool('ellipse', 'ellipse', 'Oval', 'oval', undefined, ['Ellipse']),
+      diamond: tool('diamond', 'diamond', 'Diamond', undefined, 'Hold Shift for an even one', ['Rhombus']),
+      eyedropper: act('eyedropper', 'Eyedropper', () => this.pickColour(), 'Take a colour from anywhere on screen, for the chosen objects or the tool in hand'),
       line: tool('line', 'line', 'Line', 'line', 'Hold Shift for straight angles'),
       arrow: tool('arrow', 'arrow', 'Arrow', 'arrow'),
       multiselect: tool('multiselect', 'multiselect', 'Multi-select', 'multiselect', 'Drag a box around objects to select them all'),
@@ -897,6 +1027,12 @@ export class App {
       link: tool('link', 'link', 'Link', undefined, 'Drag a box, then enter a web address'),
       attach: act('attach', 'Attach file', () => this.attachFileCmd(), 'Choose a file, then click on the page to pin it.'),
       voice: act('mic', 'Voice note', () => this.voiceNoteCmd(), 'Record a voice note, then click on the page to pin it. Click the note to play it.'),
+      figures: act('figures', 'Excalidraw figures', () => showFigures(this), 'Ready-made drawings: search or browse by topic, then click one to add it', true, { short: 'Figures', key: 'figures', keep: true }),
+      pageVideo: act('video', 'Play video on page entry', () => showPageVideo(this), 'Link a local video to this page without an attachment'),
+      lesson: act('lesson', 'Interactive lesson', () => insertLesson(this), 'Pictures or shapes with a caption, shown one step at a time as you click on the page. Kept in the PDF'),
+      inlineVideo: act('inlineVideo', 'Video on the page', () => insertVideo(this), 'A video that plays in its place on the page, with its own controls. Kept in the PDF'),
+      rescalePage: act('rescale', 'Rescale page', () => showRescale(this), 'Change the size of this page or of every page, together with what is on it'),
+      addSpace: act('addSpace', 'Add space', () => showAddSpace(this), 'Blank room at any side of this page or of every page'),
       videoNote: act('video', 'Video note', () => this.videoNoteCmd(), 'Record yourself or your screen while you explain, then click on the page to pin the video. It is saved inside the PDF.'),
       fieldText: tool('field-text', 'field', 'Text field'),
       fieldCheck: tool('field-check', 'checkbox', 'Checkbox'),
@@ -920,6 +1056,7 @@ export class App {
       allImages: act('contrast', 'All images', () => this.convertAllDialog(), 'Convert every image in this document'),
       noteThemes: act('palette', 'Note themes', () => this.study.themesDialog(), 'Fonts, colours and spacing for Markdown notes', false),
       prefs: act('settings', 'Settings', () => this.settingsDialog(), 'Appearance, pen and tablet, study tools, files and every other setting', false, { aka: ['Preferences'] }),
+      toolbars: act('star', 'Arrange toolbars', () => this.settingsDialog('toolbars'), 'Choose the tools on each toolbar, your favourites, and where the formatting bar sits', false),
       home: act('home', 'Home', () => this.toggleHome(), 'Recent files, recently closed and collections', false),
       addToCollection: act('folder', 'Add to collection', () => this.addToCollection(), 'Keep this document in a collection on the Home screen'),
       reopenClosed: act('history', 'Reopen closed', () => this.reopenClosed(), 'Open the document you closed last', false, { key: 'reopen-closed' }),
@@ -927,12 +1064,12 @@ export class App {
       // Pages
       rotL: act('rotL', 'Rotate left', () => this.rotatePages(-90)),
       rotR: act('rotR', 'Rotate right', () => this.rotatePages(90)),
-      delPages: act('trash', 'Delete', () => this.deletePages(), 'Delete the chosen pages'),
-      dupPages: act('copy', 'Duplicate', () => this.duplicatePages(), 'Duplicate the chosen pages'),
+      delPages: act('trash', 'Delete pages', () => this.deletePages(), 'Delete the chosen pages', true, { aka: ['Delete'] }),
+      dupPages: act('copy', 'Duplicate pages', () => this.duplicatePages(), 'Duplicate the chosen pages', true, { aka: ['Duplicate'] }),
       blank: act('plus', 'Blank page', () => this.insertBlank()),
       insertPage: act('newDoc', 'Insert pages', () => this.insertPagesDialog(), 'Blank, lined, grid, dotted or other paper, in any size'),
       pageEditor: act('grid', 'Page editor', () => this.pageEditor.open(), 'All pages full screen: select, rotate, delete, insert and drag to reorder'),
-      fromFile: act('insertFile', 'From file', () => this.insertFromFile(), 'Insert pages from a PDF or image after this page'),
+      fromFile: act('insertFile', 'Pages from file', () => this.insertFromFile(), 'Insert pages from a PDF or image after this page', true, { aka: ['From file'] }),
       merge: act('merge', 'Merge', () => this.mergeFiles(), 'Add other PDFs to the end', false),
       extract: act('extract', 'Extract', () => this.extractPages(), 'Save some pages as a new file'),
       split: act('split', 'Split', () => this.splitDialog(), 'Break into several files'),
@@ -965,9 +1102,15 @@ export class App {
       check: act('check', 'Check file', () => this.checkDocument(), 'PDF/A and accessibility check'),
       pdfa: act('file', 'Save as PDF/A', () => this.savePdfA(), 'Archive format'),
       // Tools
-      compress: act('compress', 'Compress', () => this.compressDialog()),
+      compress: act('compress', 'Compress', () => this.compressDialog(), 'Save a smaller copy, with pictures that look the same'),
       flatten: act('flatten', 'Flatten', () => this.flatten(true, true), 'Make all annotations part of the page'),
       flattenSome: act('flatten', 'Flatten some…', () => this.flattenSomeDialog(), 'Choose which kinds to flatten, such as ink or arrows, on this page or every page', true, { aka: ['Flatten selected', 'Flatten by type'] }),
+      toFront: order('front', 'toFront', 'Put the selected objects over all the others'),
+      forward: order('forward', 'forward', 'Put the selected objects over the next one'),
+      backward: order('backward', 'backward', 'Put the selected objects under the next one'),
+      toBack: order('back', 'toBack', 'Put the selected objects under all the others'),
+      group: act('group', 'Group', () => this.tools.group(), 'Keep the selected objects together, so they are chosen, moved, scaled and turned as one', true, { key: 'group', off: () => !this.viewer.selection || !this.tools.together().group }),
+      ungroup: act('ungroup', 'Ungroup', () => this.tools.ungroup(), 'Take the selected group apart', true, { key: 'ungroup', off: () => !this.viewer.selection || !this.tools.together().ungroup }),
       compare: act('compare', 'Compare', () => this.compareDialog(), 'Compare with another PDF'),
       textCompare: act('toText', 'Text compare', () => this.textCompareDialog(), 'Compare two pieces of text', false),
       batch: act('batch', 'Batch', () => this.batchDialog(), 'Do the same job on many PDFs', false),
@@ -988,23 +1131,18 @@ export class App {
       night: act('moon', 'Night', () => this.setReading('night'), 'Dark pages for reading at night', true, { on: () => this.reading === 'night' }),
       sepia: act('book', 'Sepia', () => this.setReading('sepia'), 'Warm pages for long reading', true, { on: () => this.reading === 'sepia' }),
       reflow: act('reflow', 'Reflow', () => this.reflow(), 'Read as plain text that fits the window'),
-      readAloud: act('speak', 'Read aloud', () => this.readAloud(), 'Read from this page, or stop reading', true, { key: 'speech', on: () => this.speaking, switch: true }),
+      readAloud: act('speak', 'Read aloud', () => this.readAloud(), 'Read from the selected text or this page, or stop reading', true, { key: 'speech', on: () => this.speech.on, switch: true }),
+      present: act('play', 'Present', () => present(this), 'Show the pages full screen, with animations click by click', true, { key: 'present', aka: ['Slideshow'] }),
       fullscreen: act('fullscreen', 'Full screen', () => this.fullscreen(), undefined, false, { key: 'fullscreen' }),
       // More
       shortcuts: act('keyboard', 'Keyboard shortcuts', () => this.showHelp(), 'Xodo’s keys, and your own', false, { key: 'help' }),
       about: act('info', 'About and memory', () => this.aboutDialog(), 'Version, and how much memory Meletiq PDF is using', false),
     };
+    // A tool found by the search opens Edit first, where its button shows what is in hand.
+    const inEdit = (c: Cmd): Cmd => ({ ...c, run: () => { if (this.session && this.mode !== 'edit') this.setMode('edit'); return c.run?.(); } });
     C.actions = {
-      icon: 'actions', label: 'Actions', title: 'Every document tool in one place, with search', key: 'actions', needsDoc: false,
-      menu: () => ({
-        search: true, wide: true, sections: [
-          { name: 'Pages', items: [C.pageEditor, C.rotL, C.rotR, C.delPages, C.dupPages, C.blank, C.insertPage, C.fromFile, C.merge, C.extract, C.split, C.crop, C.numbers, C.headerFooter, C.watermark, C.bates] },
-          { name: 'Convert', items: [C.toImages, C.toText, C.toHtml, C.toWord, C.toExcel, C.toPpt, C.wordEditor, C.imagesToPdf, C.officeToPdf, C.webToPdf, C.scan, C.convertImage, C.ocr] },
-          { name: 'Protect and sign', items: [C.addPassword, C.removePassword, C.certSign, C.createId, C.findRedact, C.applyRedact, C.cleanMeta, C.properties, C.check, C.pdfa] },
-          { name: 'Forms', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign, C.fieldButton, C.pageOpen, C.detectFields, C.flattenForms, C.formsHelp] },
-          { name: 'Tools', items: [C.compress, C.flatten, C.flattenSome, C.compare, C.textCompare, C.batch, C.exportNotes, C.importNotes, C.pageTheme, C.allImages] },
-        ],
-      }),
+      icon: 'actions', label: 'Actions', title: 'Every tool in one place, with search', key: 'actions', needsDoc: false, keep: true,
+      menu: () => ({ search: true, wide: true, sections: actionSections(C, !!this.viewer.selection), more: everyTool(C, inEdit) }),
     };
     C.viewMenu = {
       icon: 'view', label: 'View', title: 'Page layout, zoom, page colours, reading and theme', needsDoc: false,
@@ -1013,52 +1151,37 @@ export class App {
           { name: 'Layout', items: [C.scroll, C.onePage, C.twoPages, C.splitView, C.splitStack, C.splitFloat] },
           { name: 'Zoom', items: [C.fitWidth, C.fitPage, C.zoomIn, C.zoomOut] },
           { name: 'Page colours', items: [C.normal, C.night, C.sepia] },
-          { name: 'Reading', items: [C.reflow, C.readAloud, C.fullscreen] },
+          { name: 'Reading', items: [C.reflow, C.readAloud, C.present, C.fullscreen] },
           { name: 'Interface theme', grid: true, items: UI_THEMES.map(t => ({ icon: t.dark ? 'moon' : 'sun', label: t.name, title: `${t.name} interface theme`, run: () => { applyUiTheme(t.id); this.syncRibbon(); }, on: () => currentUiTheme() === t.id })) },
         ],
       }),
     };
     C.moreMenu = {
       icon: 'more', label: 'More', title: 'Home, collections, settings, shortcuts and the guide', needsDoc: false,
-      menu: () => ({ sections: [{ name: 'Meletiq PDF', items: [C.new, C.home, C.addToCollection, C.reopenClosed, C.prefs, C.noteThemes, C.shortcuts, C.guide, C.about] }] }),
+      menu: () => ({ sections: [{ name: 'Meletiq PDF', items: [C.new, C.home, C.addToCollection, C.reopenClosed, C.prefs, C.toolbars, C.noteThemes, C.shortcuts, C.guide, C.about] }] }),
     };
     C.measureMenu = { icon: 'measure', label: 'Measure', title: 'Distance, perimeter and area', needsDoc: true, on: () => ['distance', 'perimeter', 'area'].includes(this.tools.tool), menu: () => ({ sections: [{ name: 'Measure', items: [C.distance, C.perimeter, C.area, C.scale] }] }) };
     C.shapesMenu = {
-      icon: 'shapes', label: 'Shapes', title: 'Curved, double and control arrows, curved lines, polygon, polyline and cloud', needsDoc: true, aka: ['Shape to...', 'Lines and arrows'],
-      on: () => ['polygon', 'polyline', 'cloud', 'curve', 'curve-arrow', 'double-arrow', 'control-arrow'].includes(this.tools.tool),
+      icon: 'shapes', label: 'Shapes', title: 'Curved, double and control arrows, curved lines, diamond, polygon, polyline and cloud', needsDoc: true, aka: ['Shape to...', 'Lines and arrows'],
+      on: () => ['diamond', 'polygon', 'polyline', 'cloud', 'curve', 'curve-arrow', 'double-arrow', 'control-arrow'].includes(this.tools.tool),
       menu: () => ({ sections: [
         { name: 'Lines and arrows', items: [C.line, C.arrow, C.doubleArrow, C.curve, C.curveArrow, C.controlArrow] },
-        { name: 'Shapes', items: [C.polygon, C.polyline, C.cloud] },
+        { name: 'Shapes', items: [C.diamond, C.polygon, C.polyline, C.cloud] },
       ] }),
     };
     C.redactMenu = { icon: 'redact', label: 'Redaction', title: 'Remove text and pictures for good', needsDoc: true, on: () => ['redact', 'whiteout'].includes(this.tools.tool), menu: () => ({ sections: [{ name: 'Redaction', items: [C.markRedact, C.findRedact, C.applyRedact, C.whiteout] }] }) };
     C.imageMenu = { icon: 'contrast', label: 'Image theme', title: 'Paste a picture and turn it light or dark', needsDoc: true, aka: ['Theme'], on: () => this.tools.tool === 'snip', menu: () => ({ sections: [{ name: 'Pictures and themes', items: [C.pasteImage, C.themeSnip, C.pageTheme, C.allImages] }] }) };
-    C.insertMenu = { icon: 'plus', label: 'Insert', title: 'Links, files, voice and video notes', needsDoc: true, menu: () => ({ sections: [{ name: 'Insert', items: [C.link, C.attach, C.voice, C.videoNote, C.fieldButton, C.pageOpen, C.pasteImage, C.stamper] }] }) };
+    C.insertMenu = { icon: 'plus', label: 'Insert', title: 'Figures, pictures, voice and video notes, files, links and buttons', needsDoc: true, keep: true, menu: () => ({ sections: insertSections(C) }) };
     C.formsMenu = { icon: 'forms', label: 'Forms', title: 'Make form fields. Fill them in from Read', needsDoc: true, on: () => this.tools.tool.startsWith('field-'), menu: () => ({ sections: [{ name: 'Make form fields', items: [C.fieldText, C.fieldCheck, C.fieldRadio, C.fieldDropdown, C.fieldList, C.fieldSign, C.fieldButton] }, { name: 'More', items: [C.detectFields, C.flattenForms, C.formsHelp] }] }) };
+    for (const c of [C.figures, C.stamper, C.pasteImage, C.equation, C.lesson, C.inlineVideo, C.voice, C.videoNote, C.attach]) { const run = c.run!; c.run = () => { this.showPage(); return run(); }; }
+    addSearchWords(C);
     return C;
   }
 
-  mode: 'view' | 'edit' = 'view';
+  /** The page editor and Home cover the page, so they step aside when something is put on it. */
+  private showPage() { this.pageEditor.close(); this.hideHome(); }
 
-  /**
-   * The toolbar for each mode. Edit follows Xodo's annotation bar, with PDFy's study tools placed
-   * beside the text tools, because notes and look-ups are made while marking up.
-   */
-  private layoutFor(mode: 'view' | 'edit'): { left: (Cmd | '|')[]; right: (Cmd | '|')[] } {
-    const C = this.cmd;
-    if (mode === 'edit') {
-      return {
-        left: [C.closeMode, '|', C.pan, '|', C.sticky, C.highlight, C.underline, C.strikeout, C.squiggly, '|', C.ink, C.eraser, C.marker, C.textBox, C.callout, '|',
-          C.markdown, C.equation, C.readPicture, C.lookup, '|', C.square, C.oval, C.line, C.arrow, C.measureMenu, C.shapesMenu, '|',
-          C.imageMenu, C.stamper, C.rubberStamp, C.signature, '|', C.multiselect, C.lasso, C.redactMenu, C.insertMenu, C.formsMenu, C.editText, C.temporaryInk, C.clearTemporaryInk],
-        right: [C.undo, C.redo],
-      };
-    }
-    return {
-      left: [C.open, C.save, C.saveAs, C.print, '|', C.actions, '|', C.pan],
-      right: [C.undo, C.redo, '|', C.editMode, '|', C.pagesPanel, C.outlinePanel, C.bookmarksPanel, C.commentsPanel, C.searchPanel, '|', C.viewMenu, C.moreMenu],
-    };
-  }
+  mode: 'view' | 'edit' = 'view';
 
   /** 'study' is the old name for Edit, from when the study tools had their own toolbar. */
   setMode(asked: 'view' | 'edit' | 'study') {
@@ -1072,7 +1195,7 @@ export class App {
     this.mode = mode;
     if (this.panes[this.activePane]) this.panes[this.activePane].mode = mode;
     document.documentElement.dataset.mode = mode;
-    const l = this.layoutFor(mode);
+    const l = toolbar(this.cmd, mode);
     this.row.set(l.left, l.right);
     this.syncRibbon();
   }
@@ -1138,114 +1261,143 @@ export class App {
   }
 
   private drawStyleBar() {
-    const sel = this.styleSelection();
-    const context = JSON.stringify([this.session?.id, this.tools.tool, this.viewer.selection, [...this.viewer.extra], sel?.annot.kind, !!sel?.annot.markdown]);
-    const focused = document.activeElement;
-    if (this.styleBar.dataset.context === context && focused instanceof HTMLInputElement && focused.type === 'number' && this.styleBar.contains(focused)) return;
-    this.styleBar.dataset.context = context;
-    this.drawStyleBarInner();
-    this.styleBar.classList.toggle('quiet', !this.styleBar.childElementCount);
+    const strip = [barPlace(getSettings().styleBar), this.styleBar.dataset.place].some(place => place === 'tabs' || place === 'bottom');
+    if (!strip) { this.redrawStyleBar(); return; }
+    // Its strip coming or going resizes the page area. The pages stay where they are on screen.
+    this.panes.reduceRight<() => void>((next, pane) => () => pane.viewer.keepStill(next), () => this.redrawStyleBar())();
   }
 
-  /** A mixed selection uses the most common type; ties follow the main selected object. */
+  private redrawStyleBar() {
+    this.placeStyleBar();
+    const sel = this.styleSelection();
+    const context = JSON.stringify([this.session?.id, this.mode, this.tools.tool, this.viewer.selection, [...this.viewer.extra], sel?.annot.kind, !!sel?.annot.markdown, !!sel && canChange(sel.annot)]);
+    const focused = document.activeElement, same = this.styleBar.dataset.context === context;
+    for (const pane of this.panes) pane.tools.live.check();
+    if (same && (this.tools.live.active || (focused instanceof HTMLInputElement && focused.type === 'number' && this.styleBar.contains(focused)))) return;
+    this.styleBar.dataset.context = context;
+    this.bar.draw(same, bar => this.drawStyleBarInner(bar));
+    this.titlebar.classList.toggle('styling', this.styleBar.parentElement === this.titlebar && !this.styleBar.hidden && !this.bar.quiet);
+  }
+
+  /** Puts the style bar where Settings says: in the title bar, or below, under or over the document it is about. */
+  private placeStyleBar() {
+    const place = barPlace(getSettings().styleBar), { el } = this.panes[this.activePane], bar = this.styleBar;
+    bar.hidden = !this.session || !this.startEl.hidden;
+    if (place === 'title') this.bar.dock(place, this.titlebar, () => this.titleGrab.before(bar));
+    else if (place === 'floating') this.bar.dock(place, el, () => el.append(bar));
+    else this.bar.dock(place, this.paneCols[this.activePane], () => { if (place === 'tabs') el.before(bar); else el.after(bar); });
+  }
+
+  /** A mixed selection uses the most common type that can be changed; ties follow the main selected object. */
   private styleSelection(): ReturnType<Viewer['selectedAnnot']> {
     const chosen = this.viewer.selectedAnnots();
     if (!chosen) return null;
+    const free = chosen.annots.filter(canChange), annots = free.length ? free : chosen.annots;
     const type = (a: Annot) => a.markdown ? 'markdown' : a.kind;
     const counts = new Map<string, number>();
-    for (const a of chosen.annots) counts.set(type(a), (counts.get(type(a)) ?? 0) + 1);
-    let annot = chosen.annots[0];
-    for (const a of chosen.annots) if (counts.get(type(a))! > counts.get(type(annot))!) annot = a;
+    for (const a of annots) counts.set(type(a), (counts.get(type(a)) ?? 0) + 1);
+    let annot = annots[0];
+    for (const a of annots) if (counts.get(type(a))! > counts.get(type(annot))!) annot = a;
     return { page: chosen.page, annot };
   }
 
   private mixedStyle(key: keyof Annot, fallback?: unknown): boolean {
-    const values = this.viewer.selectedAnnots()?.annots.filter(a => supportsStyle(a, key)).map(a => a[key] ?? fallback) ?? [];
+    const values = this.viewer.selectedAnnots()?.annots.filter(a => supportsStyle(a, key)).map(a => JSON.stringify(a[key] ?? fallback)) ?? [];
     return values.some(v => v !== values[0]);
   }
 
-  private drawStyleBarInner() {
-    const bar = this.styleBar;
-    clear(bar);
+  private drawStyleBarInner(bar: HTMLElement) {
     const sel = this.styleSelection();
     const tool = this.tools.tool;
-    // Reading with nothing chosen needs no style row, so it stays out of the way, as in Xodo.
-    bar.classList.toggle('quiet', this.mode === 'view' && !sel && !this.viewer.extra.size && tool === 'hand');
     const chosenNow = this.viewer.selectedAnnots();
-    // Pictures have their own bar over them; their Flatten is in the right-click menu.
+    // Locked objects are unlocked in the Layers panel. Nothing here would change them.
+    if (chosenNow && !chosenNow.annots.some(canChange)) return;
+    // Pictures have their own controls, here or in a bar over them; their Flatten is in the right-click menu.
     const pictureOnly = !!sel && !this.viewer.extra.size && ['image', 'whiteout', 'redact', 'link'].includes(sel.annot.kind);
-    if (chosenNow && !pictureOnly && chosenNow.annots.some(canFlatten)) {
-      bar.append(h('button', { class: 'btn small style-flatten', title: 'Merge the selected objects into the page. They are drawn into the page when you save and can no longer be moved. Ctrl+Z undoes it.',
-        onclick: () => this.flattenObjects([{ page: chosenNow.page, annots: chosenNow.annots }]) }, icon('flatten', 14), 'Flatten'));
-    }
+    if (pictureOnly && sel.annot.image && bar.dataset.place !== 'floating') { bar.append(...this.imageBar.parts); return; }
+    // From what is used most to what is used least: what does not fit goes under More from the end.
     if (this.viewer.extra.size) {
-      bar.append(h('span', { class: 'style-hint', title: 'Properties follow the most common selected type. Changes apply to selected objects that support that property.' }, `${this.viewer.extra.size + 1} selected`));
-      bar.append(h('button', { class: 'btn small', title: 'Align selected objects', onclick: (e: MouseEvent) => {
-        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-        showMenu(r.left, r.bottom, ([['left', 'Left'], ['center', 'Centre'], ['right', 'Right'], ['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']] as const)
-          .map(([how, label]) => ({ label, run: () => this.align(how) })));
-      } }, 'Align'));
+      const can = this.tools.together();
+      section(bar, h('span', { class: 'style-hint', title: 'Properties follow the most common selected type. Changes apply to selected objects that support that property.' }, `${this.viewer.extra.size + 1} selected`),
+        h('button', { class: 'btn small', title: 'Line up the selected objects, or space them evenly', 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => {
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          showMenu(r.left, r.bottom, this.arrangeItems());
+        } }, icon('align', 16), 'Align'),
+        can.group ? h('button', { class: 'btn small', title: `Keep the selected objects together (${keyLabel('group')})`, onclick: () => this.tools.group() }, icon('group', 16), 'Group') : null,
+        can.ungroup ? h('button', { class: 'btn small', title: `Take the group apart (${keyLabel('ungroup')})`, onclick: () => this.tools.ungroup() }, icon('ungroup', 16), 'Ungroup') : null);
     }
-    if (sel && ['image', 'whiteout', 'redact', 'link'].includes(sel.annot.kind)) return;
-    if (tool === 'markdown' || sel?.annot.markdown) { this.drawNoteBar(bar, sel); return; }
-    if (sel?.annot.kind === 'math') { this.drawEquationBar(bar, sel); return; }
-    const showStyle = !!sel || (!['select', 'hand', 'snip', 'read-picture', 'crop', 'crop-image', 'cert-box', 'edit-text', 'eraser', 'redact', 'whiteout', 'link'].includes(tool) && !tool.startsWith('field-'));
+    let opacity: HTMLElement | null = null;
+    if (tool === 'markdown' || sel?.annot.markdown) this.drawNoteBar(bar, sel);
+    else if (sel?.annot.kind === 'math') this.drawEquationBar(bar, sel);
+    else if (!sel || !['image', 'whiteout', 'redact', 'link'].includes(sel.annot.kind)) opacity = this.drawLook(bar, sel);
+    section(bar, pictureOnly ? null : angleControl(this.tools), opacity);
+    if (!chosenNow || pictureOnly) return;
+    section(bar,
+      chosenNow.annots.some(canStack) ? h('button', { class: 'btn small', title: 'Put the selected objects over or under the others', 'aria-haspopup': 'menu', onclick: (e: MouseEvent) => this.stackMenu(e) }, icon('layers', 16), 'Order') : null,
+      chosenNow.annots.some(canFlatten) ? h('button', { class: 'btn small style-flatten', title: 'Merge the selected objects into the page. They are drawn into the page when you save and can no longer be moved. Ctrl+Z undoes it.',
+        onclick: () => this.flattenObjects([{ page: chosenNow.page, annots: chosenNow.annots }]) }, icon('flatten', 16), 'Flatten') : null);
+  }
+
+  /** The look of what is chosen or drawn next: colours first, then what its kind has. Gives back the opacity, which goes after the angle. */
+  private drawLook(bar: HTMLElement, sel: ReturnType<Viewer['selectedAnnot']>): HTMLElement | null {
+    const tool = this.tools.tool;
+    // A signature and an attachment never use the style of what is drawn next.
+    const showStyle = !!sel || (!['select', 'multiselect', 'lasso', 'hand', 'signature', 'attach', 'snip', 'read-picture', 'crop', 'crop-image', 'cert-box', 'edit-text', 'eraser', 'redact', 'whiteout', 'link'].includes(tool) && !tool.startsWith('field-'));
     if (tool === 'eraser' && !sel) {
       const mode = h('select', { 'aria-label': 'Eraser mode' }, h('option', { value: 'stroke' }, 'Whole stroke'), h('option', { value: 'partial' }, 'Partial stroke'));
       mode.value = getSettings().eraserMode;
       mode.addEventListener('change', () => saveSettings({ eraserMode: mode.value as 'stroke' | 'partial' }));
       const size = h('input', { type: 'range', min: 4, max: 120, step: 1, value: getSettings().eraserSize, 'aria-label': 'Eraser size', title: 'How wide the eraser is' });
-      const sizeText = h('span', { class: 'style-hint' }, `${getSettings().eraserSize} px`);
+      const typed = numberField('Eraser size in pixels', 'px', getSettings().eraserSize, { min: 4, max: 120 }, to => { size.value = String(to); saveSettings({ eraserSize: to }); });
       // Saved when let go: saving redraws this bar, which would drop the slider mid-drag.
-      size.addEventListener('input', () => { sizeText.textContent = `${size.value} px`; });
+      size.addEventListener('input', () => { typed.box.value = size.value; });
       size.addEventListener('change', () => saveSettings({ eraserSize: +size.value }));
-      bar.append(h('label', null, 'Erase', mode), h('label', null, 'Size', size, sizeText));
+      section(bar, h('label', null, 'Erase', mode), h('label', null, 'Size', typed.el, size));
     }
-    if (tool === 'temporary-ink') bar.append(h('span', { class: 'style-hint' }, 'Screen only'), h('button', { class: 'btn small', onclick: () => this.viewer.clearTemporaryInk() }, 'Clear temporary ink'));
-    if (!showStyle) return;
+    if (tool === 'temporary-ink') section(bar, h('span', { class: 'style-hint' }, 'Screen only'), h('button', { class: 'btn small', onclick: () => this.viewer.clearTemporaryInk() }, 'Clear temporary ink'));
+    if (!showStyle) return null;
 
     const style = sel ? { color: sel.annot.color, width: sel.annot.width, opacity: sel.annot.opacity, fill: sel.annot.fill ?? null, fontSize: sel.annot.fontSize ?? 12 } : this.tools.style(tool);
     const kind = sel?.annot.kind ?? tool;
     const apply = (patch: Partial<Annot>) => { void this.applyStyle(patch).catch(err => reportError('Changing style', err)); };
 
-    const swatches = h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' }, ...COLOURS.map(c => h('button', {
-      class: `swatch-btn${!this.mixedStyle('color') && style.color.toLowerCase() === c ? ' active' : ''}`, style: { background: c }, title: c, 'aria-label': `Colour ${c}`,
-      onclick: () => apply({ color: c, ...(kind === 'text' || kind === 'callout' ? { textColor: c } : {}) }),
+    /** Shows a number on what is chosen while its slider is dragged or it is typed. What is drawn next has nothing to show it on. */
+    const show = (patch: (to: number) => Partial<Annot>) => (sel ? (to: number | null) => this.showStyle(to === null ? null : patch(to)) : undefined);
+
+    const coloured = (c: string): Partial<Annot> => ({ color: c, ...(kind === 'text' || kind === 'callout' ? { textColor: c } : {}) });
+    const paint = (c: string) => apply(coloured(c)), now = this.mixedStyle('color') ? '' : style.color.toLowerCase();
+    const swatches = h('div', { class: 'swatches', role: 'group', 'aria-label': 'Colour' }, ...Object.entries(COLOURS).map(([c, name]) => h('button', {
+      class: `swatch-btn${now === c ? ' active' : ''}`, style: { background: c }, 'data-colour': c, title: name, 'aria-label': name, 'aria-pressed': String(now === c), onclick: () => paint(c),
     })));
-    swatches.append(colourButton(style.color, c => apply({ color: c, ...(kind === 'text' || kind === 'callout' ? { textColor: c } : {}) }), 'Any colour'));
-    bar.append(swatches);
+    let sampleColour = style.color;
+    swatches.append(colourButton(style.color, paint, 'Any colour', c => { sampleColour = c ?? style.color; paintPreview(); this.showStyle(c === null ? null : coloured(c)); }));
+    section(bar, swatches, this.fillControl(kind, style.fill, fill => apply({ fill })));
 
     const previewLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
     previewLine.setAttribute('x1', '8'); previewLine.setAttribute('y1', '14'); previewLine.setAttribute('x2', '60'); previewLine.setAttribute('y2', '14'); previewLine.setAttribute('stroke-linecap', 'round');
     const previewSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-    previewSvg.setAttribute('class', 'stroke-preview'); previewSvg.setAttribute('viewBox', '0 0 68 28'); previewSvg.setAttribute('aria-label', 'Stroke preview'); previewSvg.append(previewLine);
+    previewSvg.setAttribute('class', 'stroke-preview'); previewSvg.setAttribute('viewBox', '0 0 68 28'); previewSvg.setAttribute('aria-hidden', 'true'); previewSvg.append(previewLine);
     let previewWidth = style.width, previewOpacity = style.opacity;
-    const paintPreview = () => { previewLine.setAttribute('stroke', style.color); previewLine.setAttribute('stroke-width', String(Math.min(24, previewWidth))); previewLine.setAttribute('opacity', String(previewOpacity)); };
+    const paintPreview = () => { previewLine.setAttribute('stroke', sampleColour); previewLine.setAttribute('stroke-width', String(Math.min(24, previewWidth))); previewLine.setAttribute('opacity', String(previewOpacity)); };
     paintPreview();
     const isStroke = !['highlight','text','note','stamp','image','math'].includes(kind);
+    const line: HTMLElement[] = [], letters: HTMLElement[] = [];
     if (isStroke) {
-      const w = h('input', { type: 'number', min: 0.25, max: 40, step: 0.25, value: this.mixedStyle('width') ? '' : style.width, placeholder: 'Mixed', style: { width: '58px' } });
-      w.addEventListener('change', () => apply({ width: Math.max(0.25, +w.value || 1) }));
-      const range = h('input', { type: 'range', min: 0, max: 100, step: 1, value: Math.sqrt(Math.max(0,(style.width-0.25)/39.75))*100, 'aria-label': 'Thickness' });
-      range.addEventListener('input', () => { w.value = String(Math.round((0.25 + 39.75*(+range.value/100)**2)*100)/100); previewWidth = +w.value; paintPreview(); if (!sel) this.tools.setStyle({ width: +w.value }, tool); });
-      range.addEventListener('change', () => apply({ width: +w.value }));
-      w.addEventListener('input', () => { range.value = String(Math.sqrt(Math.max(0,(+w.value-0.25)/39.75))*100); previewWidth = +w.value; paintPreview(); });
-      bar.append(h('label', null, 'Thickness', w, range));
+      const at = (width: number) => Math.sqrt(Math.max(0, (width - 0.25) / 39.75)) * 100;
+      const range = h('input', { type: 'range', min: 0, max: 100, step: 1, value: at(style.width), 'aria-label': 'Thickness' });
+      const { el } = numberField('Thickness in points', 'pt', this.mixedStyle('width') ? null : style.width, { min: 0.25, max: 40, step: 0.25 }, width => apply({ width }), {
+        slider: { el: range, at, read: to => Math.round((0.25 + 39.75 * (to / 100) ** 2) * 100) / 100 },
+        sample: to => { previewWidth = to ?? style.width; paintPreview(); }, show: show(width => ({ width })),
+      });
+      if (!sel) range.addEventListener('input', () => this.tools.setStyle({ width: previewWidth }, tool));
+      line.push(h('label', null, 'Thickness', el, range, previewSvg));
     }
-    const op = h('output', null, this.mixedStyle('opacity') ? 'Mixed' : `${Math.round(style.opacity*100)}%`);
     const opacityRange = h('input', { type: 'range', min: 1, max: 100, step: 1, value: Math.round(style.opacity * 100), 'aria-label': 'Opacity' });
-    opacityRange.addEventListener('input', () => { previewOpacity = +opacityRange.value / 100; op.textContent = `${opacityRange.value}%`; paintPreview(); if (!sel) this.tools.setStyle({ opacity: previewOpacity },tool); });
-    opacityRange.addEventListener('change', () => apply({ opacity: +opacityRange.value / 100 }));
-    bar.append(h('label', null, 'Opacity', op, opacityRange)); if (isStroke || kind === 'highlight') bar.append(previewSvg);
-    // Solid, dashed or dotted, for lines, arrows and outlined shapes.
-    const lineTools = ['curve', 'curve-arrow', 'double-arrow', 'control-arrow'];
-    if (DASHABLE.has(kind as Kind) || lineTools.includes(kind)) {
-      const now = sel ? sel.annot.dash : this.tools.style(tool).dash;
-      const ls = h('select', { 'aria-label': 'Line style' }, ...([['', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']] as const).map(([value, label]) => h('option', { value, selected: (now ?? '') === value }, label)));
-      if (this.mixedStyle('dash')) { ls.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); ls.value = 'mixed'; }
-      ls.addEventListener('change', () => apply({ dash: (ls.value || undefined) as Annot['dash'] }));
-      bar.append(h('label', null, 'Line', ls));
-    }
+    const op = numberField('Opacity in percent', '%', this.mixedStyle('opacity') ? null : Math.round(style.opacity * 100), { min: 1, max: 100 }, to => apply({ opacity: to / 100 }), {
+      slider: { el: opacityRange, at: to => to, read: to => to },
+      sample: to => { previewOpacity = to === null ? style.opacity : to / 100; paintPreview(); }, show: show(to => ({ opacity: to / 100 })),
+    });
+    if (!sel) opacityRange.addEventListener('input', () => this.tools.setStyle({ opacity: previewOpacity }, tool));
     // Which ends have an arrowhead, for a chosen line, arrow, curve or polyline.
     if (sel && supportsStyle(sel.annot, 'heads')) {
       const ends = headsOf(sel.annot);
@@ -1253,27 +1405,59 @@ export class App {
       const es = h('select', { 'aria-label': 'Arrowheads' }, ...([['none', 'None'], ['end', 'At the end'], ['start', 'At the start'], ['both', 'Both ends']] as const).map(([value, label]) => h('option', { value, selected: now === value }, label)));
       if (this.mixedStyle('heads')) { es.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); es.value = 'mixed'; }
       es.addEventListener('change', () => apply({ heads: es.value as Annot['heads'] }));
-      bar.append(h('label', null, 'Heads', es));
+      line.push(h('label', null, 'Arrow', es));
+    }
+    const ends = sel && supportsStyle(sel.annot, 'tips') ? headsOf(sel.annot) : null;
+    if (ends ? ends.start || ends.end : !sel && HEAD_TOOLS.includes(tool)) {
+      const tips = (sel ? sel.annot : this.tools.style(tool)).tips, start = tips?.start ?? 'triangle', end = tips?.end ?? 'triangle';
+      const now = ends?.start && !ends.end ? start : end, mixed = this.mixedStyle('tips') || (!!ends?.start && ends.end && start !== end);
+      const ts = h('select', { 'aria-label': 'Look of the arrowheads', title: 'Look of the arrowheads' }, ...(Object.keys(TIP_NAMES) as Tip[]).map(t => h('option', { value: t, selected: !mixed && t === now }, TIP_NAMES[t])));
+      if (mixed) { ts.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); ts.value = 'mixed'; }
+      ts.addEventListener('change', () => apply({ tips: { start: ts.value as Tip, end: ts.value as Tip } }));
+      line.push(h('label', null, 'Head', ts));
+    }
+    if (sel ? supportsStyle(sel.annot, 'round') : ROUNDABLE.has(tool as Kind)) {
+      line.push(h('label', null, 'Corners', numberField('Corners, how round in points', 'pt', this.mixedStyle('round', 0) ? null : (sel ? sel.annot : this.tools.style(tool)).round ?? 0, { min: 0, max: 200 }, to => apply({ round: to || undefined }), { title: 'How round the corners are, in points', show: show(to => ({ round: to || undefined })) }).el));
+    }
+    // Solid, dashed or dotted, for lines, arrows and outlined shapes.
+    const lineTools = ['curve', 'curve-arrow', 'double-arrow', 'control-arrow'];
+    if (DASHABLE.has(kind as Kind) || lineTools.includes(kind)) {
+      const now = sel ? sel.annot.dash : this.tools.style(tool).dash;
+      const ls = h('select', { 'aria-label': 'Line style' }, ...([['', 'Solid'], ['dash', 'Dashed'], ['dot', 'Dotted']] as const).map(([value, label]) => h('option', { value, selected: (now ?? '') === value }, label)));
+      if (this.mixedStyle('dash')) { ls.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); ls.value = 'mixed'; }
+      ls.addEventListener('change', () => apply({ dash: (ls.value || undefined) as Annot['dash'] }));
+      line.push(h('label', null, 'Line', ls));
     }
     if (kind === 'text' || kind === 'callout') {
       const cur = sel?.annot ?? this.tools.style(tool);
       const font = fontButton({ fontName: cur.fontName, font: cur.font }, c => apply({ fontName: c.fontName, font: c.font ?? cur.font }));
       if (this.mixedStyle('fontName') || this.mixedStyle('font', 'helvetica')) font.textContent = 'Mixed';
-      bar.append(h('label', null, 'Font', font));
       const bold = !!cur.bold && !this.mixedStyle('bold', false), italic = !!cur.italic && !this.mixedStyle('italic', false);
-      bar.append(h('button', { class: `style-toggle${bold ? ' active' : ''}`, title: 'Bold', 'aria-pressed': this.mixedStyle('bold', false) ? 'mixed' : String(bold), onclick: () => apply({ bold: !bold }) }, h('b', null, 'B')));
-      bar.append(h('button', { class: `style-toggle${italic ? ' active' : ''}`, title: 'Italic', 'aria-pressed': this.mixedStyle('italic', false) ? 'mixed' : String(italic), onclick: () => apply({ italic: !italic }) }, h('i', null, 'I')));
-      const fs = h('input', { type: 'number', min: 4, max: 200, step: 1, value: this.mixedStyle('fontSize', 12) ? '' : style.fontSize, placeholder: 'Mixed', style: { width: '58px' } });
-      fs.addEventListener('change', () => apply({ fontSize: Math.max(4, +fs.value || 12) }));
-      bar.append(h('label', null, 'Size', fs));
+      letters.push(h('label', null, 'Font', font),
+        h('label', null, 'Size', numberField('Size of the letters in points', 'pt', this.mixedStyle('fontSize', 12) ? null : style.fontSize, { min: 4, max: 200 }, fontSize => apply({ fontSize }), { show: show(fontSize => ({ fontSize })) }).el),
+        h('div', { class: 'style-set', role: 'group', 'aria-label': 'Bold and italic' },
+          h('button', { class: `style-toggle${bold ? ' active' : ''}`, title: 'Bold', 'aria-label': 'Bold', 'aria-pressed': this.mixedStyle('bold', false) ? 'mixed' : String(bold), onclick: () => apply({ bold: !bold }) }, h('b', null, 'B')),
+          h('button', { class: `style-toggle${italic ? ' active' : ''}`, title: 'Italic', 'aria-label': 'Italic', 'aria-pressed': this.mixedStyle('italic', false) ? 'mixed' : String(italic), onclick: () => apply({ italic: !italic }) }, h('i', null, 'I'))));
+      if (sel) {
+        const side = h('select', { 'aria-label': 'Side the text keeps to' }, ...([['', 'Automatic'], ['left', 'Left'], ['center', 'Centre'], ['right', 'Right']] as const).map(([value, label]) => h('option', { value, selected: (sel.annot.align ?? '') === value }, label)));
+        if (this.mixedStyle('align')) { side.prepend(h('option', { value: 'mixed', selected: true, disabled: true }, 'Mixed')); side.value = 'mixed'; }
+        side.addEventListener('change', () => apply({ align: (side.value || undefined) as Annot['align'] }));
+        letters.push(h('label', null, 'Side', side));
+      }
     }
-    if (['rect', 'ellipse', 'polygon', 'cloud', 'text', 'callout'].includes(kind)) {
-      const on = h('input', { type: 'checkbox', checked: !!style.fill });
-      on.indeterminate = this.mixedStyle('fill', null);
-      let fillNow = style.fill ?? '#ffffff';
-      on.addEventListener('change', () => apply({ fill: on.checked ? fillNow : null }));
-      bar.append(h('label', null, on, 'Fill'), colourButton(fillNow, c => { fillNow = c; apply({ fill: c }); }, 'Fill colour'));
-    }
+    section(bar, ...letters);
+    section(bar, ...line);
+    return h('label', null, 'Opacity', op.el, opacityRange, kind === 'highlight' ? previewSvg : null);
+  }
+
+  /** Whether a shape or a text box is filled, and with what colour. Null for what has no inside. */
+  private fillControl(kind: string, fill: string | null, pick: (fill: string | null) => void): HTMLElement | null {
+    if (!['rect', 'ellipse', 'diamond', 'polygon', 'cloud', 'text', 'callout'].includes(kind)) return null;
+    const on = h('input', { type: 'checkbox', checked: !!fill });
+    on.indeterminate = this.mixedStyle('fill', null);
+    let fillNow = fill ?? '#ffffff';
+    on.addEventListener('change', () => pick(on.checked ? fillNow : null));
+    return h('div', { class: 'style-set' }, h('label', { class: 'style-check' }, on, 'Fill'), colourButton(fillNow, c => { fillNow = c; pick(c); }, 'Fill colour', c => this.showStyle(c === null ? null : { fill: c })));
   }
 
   /** Controls for a Markdown note: its theme and text size. */
@@ -1282,39 +1466,60 @@ export class App {
     const change = (patch: Partial<Annot>) => {
       if (sel && note) void this.applyStyle(patch).catch(err => reportError('Changing the note', err));
     };
-    bar.append(h('label', null, 'Theme', this.study.themeSelect(note?.mdTheme, id => {
-      if (note) change({ mdTheme: id });
-      else { saveSettings({ mdTheme: id }); }
-    })));
-    const size = h('input', { type: 'number', min: 6, max: 72, step: 1, value: note?.fontSize ?? this.tools.style('markdown').fontSize, style: { width: '58px' } });
-    size.addEventListener('change', () => {
-      const v = Math.max(6, +size.value || 12);
-      if (note) change({ fontSize: v }); else this.tools.setStyle({ fontSize: v }, 'markdown');
-    });
-    bar.append(h('label', null, 'Size', size));
-    bar.append(h('button', { class: 'btn small', onclick: safe(() => this.study.themesDialog(note?.mdTheme), 'Themes') }, 'Edit themes…'));
-    if (note && !this.viewer.extra.size) {
-      const v = this.viewer.views.get(sel!.page.id);
-      if (v) bar.append(h('button', { class: 'btn small', onclick: () => this.tools.openEditor(v, note, false) }, 'Edit Markdown'));
-    }
+    const size = numberField('Size of the letters in points', 'pt', note?.fontSize ?? this.tools.style('markdown').fontSize, { min: 6, max: 72 }, to => {
+      if (note) change({ fontSize: to }); else this.tools.setStyle({ fontSize: to }, 'markdown');
+    }, { show: note && (to => this.showStyle(to === null ? null : { fontSize: to })) });
+    const v = note && !this.viewer.extra.size ? this.viewer.views.get(sel!.page.id) : null;
+    section(bar, v ? h('button', { class: 'btn small', onclick: () => this.tools.openEditor(v, note!, false) }, 'Edit Markdown') : null,
+      h('label', null, 'Theme', this.study.themeSelect(note?.mdTheme, id => {
+        if (note) change({ mdTheme: id });
+        else { saveSettings({ mdTheme: id }); }
+      })),
+      h('label', null, 'Size', size.el),
+      h('button', { class: 'btn small', onclick: safe(() => this.study.themesDialog(note?.mdTheme), 'Themes') }, 'Edit themes…'));
   }
 
   /** Controls for a selected equation. */
   private drawEquationBar(bar: HTMLElement, sel: NonNullable<ReturnType<Viewer['selectedAnnot']>>) {
     const a = sel.annot;
     const change = (patch: Partial<Annot>) => { void this.applyStyle(patch).catch(err => reportError('Changing the equation', err)); };
-    bar.append(h('label', null, 'Colour', colourButton(a.color, c => change({ color: c }), 'Equation colour')));
-    const size = h('input', { type: 'number', min: 6, max: 96, step: 1, value: a.fontSize ?? 18, style: { width: '58px' } });
-    size.addEventListener('change', () => change({ fontSize: Math.max(6, +size.value || 18) }));
-    bar.append(h('label', null, 'Size', size));
-    const v = this.viewer.views.get(sel.page.id);
-    if (v && !this.viewer.extra.size) bar.append(h('button', { class: 'btn small', onclick: safe(() => this.study.editEquation(v, a), 'Editing the equation') }, 'Edit equation'));
+    const v = this.viewer.extra.size ? null : this.viewer.views.get(sel.page.id);
+    section(bar, v ? h('button', { class: 'btn small', onclick: safe(() => this.study.editEquation(v, a), 'Editing the equation') }, 'Edit equation') : null,
+      h('label', null, 'Colour', colourButton(a.color, c => change({ color: c }), 'Equation colour', c => this.showStyle(c === null ? null : { color: c }))),
+      h('label', null, 'Size', numberField('Size of the equation in points', 'pt', a.fontSize ?? 18, { min: 6, max: 96 }, to => change({ fontSize: to }), { show: to => this.showStyle(to === null ? null : { fontSize: to }) }).el));
+  }
+
+  /** Shows a change on what is chosen while its control is still being used. Null shows it as it is. */
+  private showStyle(patch: Partial<Annot> | null) {
+    const chosen = this.viewer.selectedAnnots(), { live } = this.tools;
+    if (!patch) live.back();
+    else if (chosen) live.show(() => this.styled(chosen, patch));
+  }
+
+  /** What a change of style makes of the chosen objects, as they are now. Those that are locked, hidden or without that style are left out. */
+  private async styled(chosen: { page: PageRef; annots: Annot[] }, patch: Partial<Annot>): Promise<(Edit & { changes: Partial<Annot> })[]> {
+    const annots = chosen.annots.map(a => chosen.page.annots.find(current => current.id === a.id)).filter((a): a is Annot => !!a && canChange(a));
+    const pairs = await Promise.all(annots.map(async before => {
+      const changes = Object.fromEntries(Object.entries(patch).filter(([key]) => supportsStyle(before, key))) as Partial<Annot>;
+      if (!Object.keys(changes).length) return null;
+      if (changes.color && supportsStyle(before, 'textColor')) changes.textColor = changes.color;
+      const { ghost: _g, ...rest } = before;
+      let after: Annot = { ...rest, ...changes };
+      if (after.markdown && (changes.fontSize !== undefined || changes.mdTheme !== undefined)) after = await fitMarkdown(after);
+      if (after.kind === 'math' && changes.fontSize !== undefined) {
+        const math = await texToSvg(after.latex ?? '', after.mathDisplay !== false), size = mathBoxSize(math, changes.fontSize);
+        const cx = (before.rect[0] + before.rect[2]) / 2, cy = (before.rect[1] + before.rect[3]) / 2;
+        after = { ...after, mathSvg: math.svg, rect: [cx - size.w / 2, cy - size.h / 2, cx + size.w / 2, cy + size.h / 2] };
+      }
+      return { before, after, changes };
+    }));
+    return pairs.filter(p => p !== null);
   }
 
   private applyStyle(patch: Partial<Annot>): Promise<void> {
     const chosen = this.viewer.selectedAnnots(), session = this.session;
     const tool = this.tools.tool;
-    const next = this.styleChanges.then(() => this.changeStyle(patch, session, chosen, tool));
+    const next = this.tools.live.settle(this.styleChanges.then(() => this.changeStyle(patch, session, chosen, tool)));
     this.styleChanges = next.catch(() => {});
     return next;
   }
@@ -1322,31 +1527,18 @@ export class App {
   private async changeStyle(patch: Partial<Annot>, session: Session | null, chosen: ReturnType<Viewer['selectedAnnots']>, tool: Tool) {
     if (chosen && session) {
       if (!this.sessions.includes(session) || !session.pages.includes(chosen.page)) return;
-      const annots = chosen.annots.map(a => chosen.page.annots.find(current => current.id === a.id)).filter((a): a is Annot => !!a);
-      const pairs = await Promise.all(annots.map(async before => {
-        const changes = Object.fromEntries(Object.entries(patch).filter(([key]) => supportsStyle(before, key))) as Partial<Annot>;
-        if (!Object.keys(changes).length) return null;
-        if (changes.color && supportsStyle(before, 'textColor')) changes.textColor = changes.color;
-        const { ghost: _g, ...rest } = before;
-        let after: Annot = { ...rest, ...changes };
-        if (after.markdown && (changes.fontSize !== undefined || changes.mdTheme !== undefined)) after = await fitMarkdown(after);
-        if (after.kind === 'math' && changes.fontSize !== undefined) {
-          const math = await texToSvg(after.latex ?? '', after.mathDisplay !== false), size = mathBoxSize(math, changes.fontSize);
-          const cx = (before.rect[0] + before.rect[2]) / 2, cy = (before.rect[1] + before.rect[3]) / 2;
-          after = { ...after, mathSvg: math.svg, rect: [cx - size.w / 2, cy - size.h / 2, cx + size.w / 2, cy + size.h / 2] };
-        }
-        return { before, after, changes };
-      }));
-      const edits = pairs.filter(p => p !== null);
+      const edits = await this.styled(chosen, patch);
       if (!edits.length || !this.sessions.includes(session) || !session.pages.includes(chosen.page) || edits.some(p => chosen.page.annots.find(a => a.id === p.before.id) !== p.before)) { this.drawStyleBar(); return; }
-      session.replaceMany(chosen.page, edits, 'Change style');
+      // A number brought back to where it was is nothing to undo.
+      const changed = edits.filter(({ before, changes }) => (Object.keys(changes) as (keyof Annot)[]).some(key => JSON.stringify(before[key]) !== JSON.stringify(changes[key])));
+      if (changed.length) session.replaceMany(chosen.page, changed, 'Change style');
       // Selection edits also become the defaults for the next item of each affected type.
       const remembered = new Set<Tool>();
       for (const { after, changes } of edits) {
         const tool = styleTool(after);
         if (tool && !remembered.has(tool)) {
           remembered.add(tool);
-          const { textColor: _tc, mdTheme: _md, heads: _h, ...defaults } = changes;
+          const { textColor: _tc, mdTheme: _md, heads: _h, align: _a, ...defaults } = changes;
           this.tools.setStyle(defaults as never, tool);
         }
       }
@@ -1423,6 +1615,7 @@ export class App {
       container.append(tab);
     }
     tabs.scrollLeft = scroll;
+    pane.arrows.settle(pane.session?.id);
     if (focusedGroup) tabs.querySelector<HTMLButtonElement>(`[data-collection-id="${CSS.escape(focusedGroup)}"] .tab-group-toggle`)?.focus({ preventScroll: true });
   }
 
@@ -1578,12 +1771,7 @@ export class App {
         group.collapsed = !group.collapsed; void updateCollection(group); this.drawTabs();
       } },
       { label: 'Rename or colour…', icon: 'edit', run: () => this.home.editCollection(group) },
-      { label: 'Close group', icon: 'close', run: async () => {
-        for (const s of this.sessions.filter(s => s.collectionId === group.id && (this.paneOf.get(s) ?? 0) === pane)) {
-          await this.closeSession(s);
-          if (this.sessions.includes(s)) break;
-        }
-      } },
+      { label: 'Close group', icon: 'close', run: () => this.closeTabs(this.sessions.filter(s => s.collectionId === group.id && (this.paneOf.get(s) ?? 0) === pane)) },
     ]);
   }
 
@@ -1645,8 +1833,19 @@ export class App {
     this.syncBookmarks();
     document.title = s ? `${s.name}${s.dirty ? ' •' : ''} – Meletiq PDF` : 'Meletiq PDF';
     this.titleText.textContent = s ? `${s.name}${s.dirty ? ' •' : ''}` : '';
+    this.titleDirty.hidden = !s?.dirty;
+    this.titleDirty.title = s ? `${s.name}: unsaved changes` : '';
+    this.titleDirty.setAttribute('aria-label', this.titleDirty.title);
     this.syncZoomMode();
+    this.syncReading();
     this.updateMemory();
+  }
+
+  /** Only a page the reader can see counts towards the pages read (Alt+Left and Alt+Right). */
+  syncReading() {
+    const seen = !document.hidden && !document.documentElement.classList.contains('win-min') && this.startEl.hidden && !this.pageEditor.isOpen && !presenting();
+    for (const [index, pane] of this.panes.entries()) pane.viewer.setOnScreen(seen && index === this.activePane);
+    if (seen !== this.seen) { this.seen = seen; pageVideoInView(); }
   }
 
   private syncZoomMode() { const button = this.zoomControls.querySelector('[aria-label="Auto zoom"]'); if (button) button.textContent = this.viewer.fit === 'page' ? 'Fit page' : this.viewer.fit === 'width' ? 'Fit width' : 'Fit'; /* the % box beside it already shows the zoom */ }
@@ -1702,7 +1901,7 @@ export class App {
       group.collapsed = false; void updateCollection(group);
       if (session === this.session) this.drawTabs();
     }
-    if (session === this.session && session) return;
+    if (session === this.session && session) { this.panes[this.activePane].arrows.reveal(session.id); return; }
     this.stopReading();
     this.tools.cancel();
     this.tools.commitEdit();
@@ -1739,13 +1938,36 @@ export class App {
     if (this.session) this.recentTabs = [this.session, ...this.recentTabs.filter(s => s !== this.session && this.sessions.includes(s))];
   }
 
-  closeSession(session: Session): Promise<void> {
+  closeSession(session: Session, batch?: CloseBatch): Promise<void> {
     const current = this.closing.get(session);
     if (current) return current;
     if (!this.sessions.includes(session)) return Promise.resolve();
-    const closing = this.closeSessionOnce(session).finally(() => this.closing.delete(session));
+    // Already being closed with others: the same close, not a second question.
+    if (!batch && this.closingGroup?.batch.sessions.includes(session)) return this.closingGroup.done.then(() => {});
+    const closing = this.closeSessionOnce(session, batch ?? { sessions: [session], saveAll: false, agreed: new Map() }).finally(() => this.closing.delete(session));
     this.closing.set(session, closing);
     return closing;
+  }
+
+  /** Closes documents as one. A close already under way is answered first, and stopping that one stops this one too. */
+  private closeTogether(sessions: Session[], close: (batch: CloseBatch) => Promise<boolean>): Promise<boolean> {
+    const batch: CloseBatch = { sessions, saveAll: false, agreed: new Map() };
+    const before = this.closingGroup?.done, alone = [...this.closing];
+    const done = (async () => {
+      if (before && !await before.catch(() => false)) return false;
+      await Promise.allSettled(alone.map(([, closing]) => closing));
+      if (alone.some(([session]) => this.sessions.includes(session))) return false;
+      return close(batch);
+    })().finally(() => { if (this.closingGroup?.batch === batch) this.closingGroup = null; });
+    this.closingGroup = { batch, done };
+    return done;
+  }
+
+  private async closeTabs(tabs: Session[]) {
+    await this.closeTogether(tabs, async batch => {
+      for (const tab of tabs) { await this.closeSession(tab, batch); if (this.sessions.includes(tab)) return false; }
+      return true;
+    });
   }
 
   private async settleSession(session: Session) {
@@ -1753,30 +1975,79 @@ export class App {
     if (pane.session === session) await pane.tools.settle();
   }
 
-  private closeApproved = new WeakSet<Session>();
-
-  private async approveClose(session: Session): Promise<boolean> {
+  /** Finishes what is still being typed, changed or saved in a document, so closing knows about all of it. */
+  private async finishWork(session: Session) {
+    const typing = document.activeElement as HTMLElement | null;
+    if (typing?.matches?.('input, select, textarea') && !typing.closest('.overlay-bg')) typing.blur();
     await this.settleSession(session);
     await this.styleChanges;
     await this.saves.get(session)?.promise;
-    if (!this.sessions.includes(session)) return true;
     await this.settleSession(session);
+  }
+
+  /** Whether closing a document now loses nothing the user did not choose to drop. */
+  private mayClose(session: Session, batch: CloseBatch) {
+    return !session.dirty || batch.agreed.get(session) === session.revision;
+  }
+
+  private keepOpen(session: Session) {
+    toast(`“${session.name}” was edited while it was closing, so it stays open.`, 'info');
+    return false;
+  }
+
+  /** Settles what happens to a document's unsaved edits. False means it has to stay open. */
+  private async approveClose(session: Session, batch: CloseBatch): Promise<boolean> {
+    await this.finishWork(session);
+    if (!this.sessions.includes(session)) return true;
+    const settled = batch.agreed.has(session);
+    if (this.mayClose(session, batch)) { if (!settled) batch.agreed.set(session, null); return true; }
+    if (settled) return this.keepOpen(session);
+    const choice = batch.saveAll && batch.sessions.includes(session) ? 'save' : await this.askToClose(session, batch);
+    if (choice === 'cancel') return false;
+    if (choice === 'discard') { batch.agreed.set(session, session.revision); return true; }
+    if (choice === 'all') { batch.saveAll = true; await this.askWriteAccess(batch); }
+    // It may have been saved while the question was on screen.
+    await this.finishWork(session);
+    let saved = true;
     if (session.dirty) {
-      this.activate(session);
-      const choice = await openDialog<'save' | 'discard' | 'cancel'>('Unsaved changes', h('p', null, `Save your changes to "${session.name}" before closing?`),
-        [{ label: 'Cancel', value: 'cancel' }, { label: "Don't save", value: 'discard' }, { label: 'Save', value: 'save', primary: true }], 'cancel');
-      if (choice === 'cancel') return false;
-      if (choice === 'save') {
-        const ok = await this.saveSession(session);
-        await this.settleSession(session);
-        if (!ok || session.dirty) return false;
-      }
+      if (!session.handle) this.activate(session);   // The user sees which document the chooser is for.
+      saved = await this.saveSession(session);
+      await this.finishWork(session);
     }
+    if (!saved || session.dirty) { if (this.sessions.includes(session)) this.activate(session); return false; }
+    batch.agreed.set(session, null);
     return true;
   }
 
-  private async closeSessionOnce(session: Session) {
-    if (!this.closeApproved.delete(session) && !await this.approveClose(session)) return;
+  /** The question about unsaved edits. When more documents are waiting to be asked about, it can answer for all of them. */
+  private async askToClose(session: Session, batch: CloseBatch) {
+    const waiting: Session[] = [];
+    if (batch.sessions.includes(session)) for (const other of batch.sessions) {
+      if (other === session || batch.agreed.has(other)) continue;
+      await this.finishWork(other);
+      if (this.sessions.includes(other) && other.dirty) waiting.push(other);
+    }
+    this.activate(session);
+    const names = waiting.slice(0, 4).map(s => `"${s.name}"`).join(', '), more = waiting.length - 4;
+    return openDialog<'save' | 'all' | 'discard' | 'cancel'>('Unsaved changes', h('div', null,
+      h('p', null, `Save your changes to "${session.name}" before closing?`),
+      waiting.length ? h('p', { class: 'muted' }, `Also not saved: ${names}${more > 0 ? ` and ${more} more` : ''}.`) : null),
+    [{ label: 'Cancel', value: 'cancel' }, { label: "Don't save", value: 'discard' }, { label: 'Save', value: 'save', primary: !waiting.length },
+      ...(waiting.length ? [{ label: `Save all (${waiting.length + 1})`, value: 'all' as const, primary: true }] : [])], 'cancel');
+  }
+
+  /** Write access can only be asked for right after a click, so that is done for all files before the first is saved. */
+  private async askWriteAccess(batch: CloseBatch) {
+    for (const s of batch.sessions) {
+      if (!s.handle || !s.dirty || this.mayClose(s, batch)) continue;
+      try {
+        if (await s.handle.queryPermission?.({ mode: 'readwrite' }) !== 'granted') await s.handle.requestPermission?.({ mode: 'readwrite' });
+      } catch { /* Saving asks again. */ }
+    }
+  }
+
+  private async closeSessionOnce(session: Session, batch: CloseBatch) {
+    if (!await this.approveClose(session, batch)) return;
     // File/drop/clipboard opens can provide a File without a persistent disk handle.
     // Remember its name and position too; reopening will ask the user to choose that file.
     const openedFile = [...session.sources.values()].some(source => source.fileBacked || source.blob instanceof File);
@@ -1786,6 +2057,7 @@ export class App {
     }
     const i = this.sessions.indexOf(session);
     if (i < 0) return;
+    if (!this.mayClose(session, batch)) { this.keepOpen(session); return; }
     const paneIndex = this.paneOf.get(session) ?? 0, pane = this.panes[paneIndex];
     const paneSlot = this.sessions.filter(s => (this.paneOf.get(s) ?? 0) === paneIndex).indexOf(session);
     this.sessions.splice(i, 1);
@@ -1801,20 +2073,38 @@ export class App {
     this.refresh();
   }
 
-  /** The window is closing. Offers to save each unsaved document. False means the user cancelled. */
-  async closeAllForExit(): Promise<boolean> {
+  /** The window is closing. Offers to save the unsaved documents. False means it stays open. */
+  closeAllForExit(): Promise<boolean> {
+    // The window asks each time its X is pressed. It is one close, with one set of questions.
+    return this.exitRun ??= this.closeForExit().finally(() => { this.exitRun = null; });
+  }
+
+  private async closeForExit(): Promise<boolean> {
+    // Everything is closed and written down already.
+    if (this.exiting && !this.sessions.length) return true;
+    return this.closeTogether([...this.sessions], batch => this.closeAll(batch));
+  }
+
+  private async closeAll(batch: CloseBatch): Promise<boolean> {
     for (const pane of this.panes) pane.viewer.finishZoom();
-    const original = [...this.sessions], selected = this.panes.map(p => p.session);
+    const original = batch.sessions = [...this.sessions], selected = this.panes.map(p => p.session);
     const views = new Map(original.map(s => { const v = this.panes[this.paneOf.get(s) ?? 0].viewer; return [s, v.session === s ? v.viewState() : this.tabViewStates.get(s)] as const; }));
     const activePane = this.activePane, split = this.splitView;
     await this.persistWorkspace();
-    for (const s of original) { if (!await this.approveClose(s)) return false; }
-    for (const s of original) this.closeApproved.add(s);
+    for (const s of original) if (!await this.approveClose(s, batch)) return false;
+    // Nothing is closed yet, so a document edited since its turn keeps all of them open.
+    for (const s of original) if (!await this.approveClose(s, batch)) return false;
     this.exiting = true;
-    await Promise.all([...this.saves.values()].map(job => job.promise));
-    for (const s of [...this.sessions]) {
-      await this.closeSession(s);
-      if (this.sessions.includes(s)) { this.exiting = false; await this.persistWorkspace(); return false; }
+    let closed = false;
+    try {
+      await Promise.all([...this.saves.values()].map(job => job.promise));
+      for (const s of [...this.sessions]) {
+        await this.closeSession(s, batch);
+        if (this.sessions.includes(s)) return false;
+      }
+      closed = true;
+    } finally {
+      if (!closed) { this.exiting = false; await this.persistWorkspace(); }
     }
     // Include files first saved by the exit prompts; closed sessions retain their handles.
     const tabs = original.filter(s => s.handle);
@@ -1832,7 +2122,7 @@ export class App {
       try {
         handles = await window.showOpenFilePicker({
           multiple: true,
-          types: [{ description: 'PDF, images and Office files', accept: { 'application/pdf': ['.pdf'], 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.heic', '.heif'], 'application/dicom': ['.dcm'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'], 'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'] } }],
+          types: [{ description: 'PDF, images, Office and Excalidraw files', accept: { 'application/pdf': ['.pdf'], 'application/json': ['.excalidraw', '.excalidrawlib'], 'image/*': ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.heic', '.heif'], 'application/dicom': ['.dcm'], 'application/vnd.openxmlformats-officedocument.wordprocessingml.document': ['.docx'], 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': ['.xlsx'], 'application/vnd.openxmlformats-officedocument.presentationml.presentation': ['.pptx'] } }],
         });
       } catch (err) {
         if ((err as Error).name === 'AbortError') return;
@@ -1841,7 +2131,7 @@ export class App {
       for (const handle of handles.sort((a, b) => byName.compare(a.name, b.name))) await this.openHandle(handle, undefined, paneIndex);
       return;
     }
-    const files = await pickFiles('.pdf,image/*', true);
+    const files = await pickFiles('.pdf,image/*,.excalidraw,.excalidrawlib', true);
     for (const f of files.sort((a, b) => byName.compare(a.name, b.name))) await this.openFile(f, null, paneIndex);
   }
 
@@ -1861,6 +2151,10 @@ export class App {
   async openFile(file: File, handle: FileSystemFileHandle | null = null, paneIndex = this.activePane) {
     if (/\.(docx|xlsx|pptx)$/i.test(file.name)) {
       await this.openOffice(file);
+      return;
+    }
+    if (/\.excalidraw(lib)?$/i.test(file.name)) {
+      await openExcalidraw(this, file, () => this.pasteSpot());
       return;
     }
     if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(file.name) || isHeic(file) || isDicom(file)) {
@@ -1905,6 +2199,8 @@ export class App {
     try {
       this.setStatus(`Opening ${name}…`);
       session.pages = await session.addSource(blob, name, restoring ? async () => null : retry => askPassword(name, retry), signal);
+      const [source] = session.sources.values();
+      if (handle && blob instanceof File) session.disk = { size: blob.size, when: blob.lastModified, print: async () => fingerprint(await session.keep(source)) };
     } catch (err) {
       await session.close();
       if (err instanceof PdfOpenError && err.kind === 'password-cancelled') return null;
@@ -1964,8 +2260,9 @@ export class App {
     toast(`Made ${pages.length} page${pages.length > 1 ? 's' : ''}.`, 'ok');
   }
 
-  private async pageDefaults(s: Session, page: PageRef) {
+  private async pageDefaults(s: Session, page: PageRef, colour: string | null = null) {
     const vp = viewportFor(page, 1);
+    if (colour) return { w: vp.width, h: vp.height, paper: page.paper, background: colour };
     const rgb = page.background ? null : await samplePageColour(s, page, [0, 0, 0, 0]).catch(() => [255,255,255]);
     return { w: vp.width, h: vp.height, paper: page.paper, background: page.background ?? '#' + rgb!.map(c => c.toString(16).padStart(2, '0')).join('') };
   }
@@ -2037,7 +2334,7 @@ export class App {
     const text = data.getData('text/plain');
     if (text.trim()) {
       e.preventDefault();
-      this.pasteText(text, spot);
+      if (!spot || !await pasteExcalidraw(this, text, spot)) this.pasteText(text, spot);
     }
   }
 
@@ -2054,7 +2351,7 @@ export class App {
       if (!blobs.length) {
         const item=items.find(i=>i.types.includes('text/plain'));
         const text=item ? await (await item.getType('text/plain')).text() : '';
-        if (text==='Meletiq copied objects' && this.clip) this.pasteClip(spot); else if (text.trim()) this.pasteText(text,spot); else toast('Copy a picture, text or object first.','info'); return;
+        if (text==='Meletiq copied objects' && this.clip) this.pasteClip(spot); else if (spot && await pasteExcalidraw(this, text, spot)) return; else if (text.trim()) this.pasteText(text,spot); else toast('Copy a picture, text or object first.','info'); return;
       }
       await this.pasteImages(blobs, undefined, spot);
     } catch (err) {
@@ -2171,15 +2468,13 @@ export class App {
     const { session, page } = spot;
     const vp = viewportFor(page,1), point = toScreen(vp,...spot.point);
     const source = this.clip!.annots, box = source.map(a => annotBounds(a));
-    const bounds = [Math.min(...box.map(b=>b[0])),Math.min(...box.map(b=>b[1])),Math.max(...box.map(b=>b[2])),Math.max(...box.map(b=>b[3]))];
+    const bounds: Annot['rect'] = [Math.min(...box.map(b=>b[0])),Math.min(...box.map(b=>b[1])),Math.max(...box.map(b=>b[2])),Math.max(...box.map(b=>b[3]))];
     const width = bounds[2]-bounds[0], height = bounds[3]-bounds[1], k = Math.min(1,(vp.width-16)/Math.max(1,width),(vp.height-16)/Math.max(1,height));
     const target = placeBox(page,Math.max(0,Math.min(point[0]-width*k/2,vp.width-width*k)),Math.max(0,Math.min(point[1]-height*k/2,vp.height-height*k)),Math.max(0,Math.min(point[0]-width*k/2,vp.width-width*k))+width*k,Math.max(0,Math.min(point[1]-height*k/2,vp.height-height*k))+height*k).rect;
-    const copies = source.map(annot => {
-      const r = annot.rect;
-      return remapAnnot({ ...annot, id: uid(), ghost: undefined, importedFrom: undefined }, bounds, target);
-    });
+    // Groups and arrows among the copies hold on to each other, not to the originals.
+    const copies = cloneAnnots(source, 'objects').map(a => scaleObject(a, bounds, target));
     session.addAnnots(page, copies, copies.length > 1 ? 'Paste objects' : 'Paste');
-    copies.forEach((c, i) => (i ? this.viewer.toggleSelect(page.id, c.id) : this.viewer.select(page.id, c.id)));
+    this.viewer.choose(page.id, copies.map(c => c.id));
     this.clip = { annots: copies, pageId: page.id };
     this.onSelection();
   }
@@ -2212,39 +2507,63 @@ export class App {
     if (!page || target.closest('input, textarea, select, .markdown-editor')) return;
     const selected = window.getSelection()?.toString();
     e.preventDefault();
-    const node = target.closest('[data-id]');
-    const annot = node ? page.annots.find(a => a.id === node.getAttribute('data-id')) : null;
+    const v = this.viewer.views.get(page.id);
+    // The same object a click would choose, where several overlap.
+    const node = v ? this.tools.annotNodeAt(e, v) : null;
+    const annot = page.annots.find(a => a.id === (target.closest<HTMLElement>('[data-media]')?.dataset.media ?? node?.getAttribute('data-id'))) ?? null;
     const items: (MenuItem | null)[] = [];
+    this.selBar.hidden = true;
+    const r = pageEl!.getBoundingClientRect();
+    const spot: PageSpot = { session, page, point: v ? toPdf(v.vp, e.clientX - r.left, e.clientY - r.top) : [0, 0] };
+    const read: MenuItem = { label: 'Read aloud from here', icon: 'speak', run: safe(() => this.readAloud(spot), 'Reading aloud') };
+    const forText: (MenuItem | null)[] = !selected ? [] : [
+      { label: 'Copy text', icon: 'copy', key: 'Ctrl+C', run: () => navigator.clipboard?.writeText(selected) },
+      { label: 'Look up', icon: 'book', key: keyLabel('lookup'), run: () => this.study.lookupSelection() },
+      null,
+      { label: 'Highlight', icon: 'highlight', run: () => this.tools.markSelection('highlight') },
+      { label: 'Underline', icon: 'underline', run: () => this.tools.markSelection('underline') },
+      { label: 'Strikeout', icon: 'strike', run: () => this.tools.markSelection('strikeout') },
+      null,
+    ];
+    // On the selected text the menu is only about that text, also where it is marked already. An object lying over it keeps its own menu.
+    if (selected && (!annot || TEXT_MARKS.has(annot.kind) || node?.contains(window.getSelection()!.anchorNode)) && onSelectedText(pageEl!, e.clientX, e.clientY)) {
+      showMenu(e.clientX, e.clientY, [...forText, read]);
+      return;
+    }
     if (annot) {
       this.tools.useReadingTool();
-      this.viewer.select(page.id, annot.id);
-      this.onSelection();
-      const v = this.viewer.views.get(page.id);
+      // On one of several chosen objects, the menu is about all of them. A grouped one brings its group.
+      this.tools.pick(page, annot);
+      const chosen = this.viewer.selectedAnnots()?.annots ?? [annot];
+      if (annot.kind === 'image' && annot.image && !annot.media) items.push(this.copyImageItem(findPicture(session, page, spot.point, annot)), null);
       if ((annot.kind === 'text' || annot.kind === 'callout') && v) items.push({ label: annot.markdown ? 'Edit Markdown' : 'Edit text', icon: 'text', run: () => this.tools.openEditor(v, annot, false) });
       if (annot.kind === 'math' && v) items.push({ label: 'Edit equation', icon: 'sigma', run: safe(() => this.study.editEquation(v, annot), 'Editing the equation') });
-      if (annot.kind !== 'image' && v) items.push({ label: annot.contents ? 'Edit comment' : 'Add comment', icon: 'comments', run: () => this.tools.openCommentEditor(v, annot) });
+      const film = annot.attachment && !annot.attachment.voice && (annot.attachment.video || /\.(mp4|m4v|mov|webm)$/i.test(annot.attachment.name));
+      if (annot.media || film) {
+        items.push({ label: annot.media?.kind === 'lesson' ? 'Edit lesson…' : annot.media ? 'Video options…' : 'Show on the page…', icon: annot.media?.kind === 'lesson' ? 'lesson' : 'inlineVideo', run: safe(() => editMedia(this, session, page, annot), 'Changing it') });
+        items.push({ label: 'Save a copy…', icon: 'save', run: safe(async () => { const blob = await pinnedBlob(session, page, annot); if (blob) downloadBlob(blob, annot.attachment!.name); }, 'Saving a copy') });
+      }
+      if (annot.kind !== 'image' && !annot.media && v) items.push({ label: annot.contents ? 'Edit comment' : 'Add comment', icon: 'comments', run: () => this.tools.openCommentEditor(v, annot) });
       items.push(
-        { label: 'Duplicate', icon: 'copy', key: 'Ctrl+D', run: () => { this.clip = { annots: [annot], pageId: page.id }; this.pasteClip(); } },
-        { label: 'Bring to front', icon: 'layers', run: () => session.reorderAnnot(page, annot, true), disabled: annot.ghost },
-        { label: 'Send to back', icon: 'layers', run: () => session.reorderAnnot(page, annot, false), disabled: annot.ghost },
-        { label: (this.viewer.selectedAnnots()?.annots.length ?? 1) > 1 ? 'Flatten selected into the page' : 'Flatten into the page', icon: 'flatten', disabled: !canFlatten(annot),
-          run: () => { const chosen = this.viewer.selectedAnnots(); this.flattenObjects([{ page, annots: chosen?.page === page ? chosen.annots : [annot] }]); } },
+        { label: 'Duplicate', icon: 'copy', key: 'Ctrl+D', run: () => { this.clip = { annots: [...chosen], pageId: page.id }; this.pasteClip(); } },
+        null,
+        ...this.stackItems(),
+        null,
+        ...this.togetherItems(chosen),
+        { label: chosen.length > 1 ? 'Flatten selected into the page' : 'Flatten into the page', icon: 'flatten', disabled: !chosen.some(canFlatten),
+          run: () => this.flattenObjects([{ page, annots: chosen }]) },
         null,
         { label: 'Delete', icon: 'trash', key: 'Del', danger: true, run: () => this.deleteSelection() },
       );
     } else {
-      if (selected) {
-        items.push(
-          { label: 'Look up', icon: 'book', key: keyLabel('lookup'), run: () => this.study.lookupSelection() },
-          { label: 'Copy text', icon: 'copy', key: 'Ctrl+C', run: () => navigator.clipboard?.writeText(selected) },
-          null,
-        );
-      }
       const at = session.pages.indexOf(page);
-      const v = this.viewer.views.get(page.id)!;
-      const r = pageEl!.getBoundingClientRect();
-      const spot: PageSpot = { session, page, point: toPdf(v.vp, e.clientX - r.left, e.clientY - r.top) };
+      const colour = pageColourAt(v!, e.clientX, e.clientY, this.viewer.scale);
+      if (page.source || page.annots.some(a => a.kind === 'image')) items.push(this.copyImageItem(findPicture(session, page, spot.point)), null);
       items.push(
+        ...forText,
+        read,
+        null,
+        { label: 'Insert figure…', icon: 'figures', key: keyLabel('figures'), run: safe(() => showFigures(this, spot), 'Inserting a figure') },
         { label: 'Insert image…', icon: 'stamper', run: safe(() => this.insertImage(spot), 'Inserting the image') },
         { label: 'Insert note', icon: 'note', run: () => this.insertNote(spot) },
         { label: 'Insert voice note…', icon: 'mic', run: safe(() => this.voiceNoteCmd(spot), 'Recording the voice note') },
@@ -2253,8 +2572,9 @@ export class App {
         null,
         { label: 'Paste', icon: 'paste', key: 'Ctrl+V', run: () => this.pasteFromClipboard(spot) },
         null,
-        { label: 'Insert page after (same size)', icon: 'plus', run: () => this.insertBlank(at) },
+        { label: 'Insert page after (same size)', icon: 'plus', run: () => this.insertBlank(at, false, colour) },
         { label: 'Insert page before (same size)', icon: 'plus', run: () => this.insertBlank(at, true) },
+        { label: 'Rescale page…', icon: 'rescale', run: safe(() => showRescale(this, at), 'Rescaling the page') },
         { label: 'Rotate page right', icon: 'rotR', run: () => session.rotatePages([page.id], 90) },
         { label: 'Rotate page left', icon: 'rotL', run: () => session.rotatePages([page.id], -90) },
         { label: 'Bookmark this page', icon: 'bookmark', run: () => { session.bookmarks.push({ id: uid(), pageId: page.id, title: `Page ${at + 1}` }); session.markDirty(); toast('Bookmarked.', 'ok'); } },
@@ -2263,6 +2583,14 @@ export class App {
       );
     }
     showMenu(e.clientX, e.clientY, items);
+  }
+
+  /** Copies a picture for use in any program. Looking for one starts as the menu opens, and the item is grey until it is found. */
+  private copyImageItem(found: Promise<FoundPicture | null>): MenuItem {
+    return {
+      label: 'Copy image', icon: 'image', ready: found.then(picture => !!picture),
+      run: safe(async () => { await copyPicture(found); toast('Image copied.', 'ok'); }, 'Copying the image'),
+    };
   }
 
   private thumbMenu(e: MouseEvent, page: PageRef) {
@@ -2355,11 +2683,13 @@ export class App {
       if (chosen && !window.getSelection()?.toString()) { this.clip = { annots: [...chosen.annots], pageId: chosen.page.id }; void navigator.clipboard.writeText('Meletiq copied objects').catch(() => {}); e.preventDefault(); }
       return;
     }
+    // Also with Ctrl still held, which is how one shape after another is drawn.
+    if (e.key === 'Enter' && this.tools.finishClickShape()) { e.preventDefault(); return; }
     if (ctrl) return;
     if (e.key === 'Escape' && this.pageEditor.isOpen) { this.pageEditor.close(); return; }
     if (e.key === 'Escape') {
       this.tools.cancel();
-      if (this.speaking) this.stopReading();
+      if (this.speech.on) this.stopReading();
       else if (this.tools.tool !== REST_TOOL) this.tools.setTool(REST_TOOL);
       else if (this.viewer.selection) { this.viewer.select(null); this.onSelection(); }
       else if (this.mode !== 'view') this.setMode('view');
@@ -2371,7 +2701,6 @@ export class App {
       this.panels.search.step(e.key === 'ArrowRight' ? 1 : -1);
       return;
     }
-    if (e.key === 'Enter' && this.tools.finishClickShape()) return;
     // With an object chosen, Tab moves to the next one and Enter opens it for editing.
     if (e.key === 'Tab' && !e.altKey && this.viewer.selection && this.viewer.scroller.contains(target) || (e.key === 'Tab' && this.viewer.selection && target === document.body)) {
       e.preventDefault();
@@ -2396,19 +2725,10 @@ export class App {
       if (this.viewer.selection) { e.preventDefault(); this.deleteSelection(); }
       return;
     }
-    const sel = this.viewer.selectedAnnot();
-    if (sel && e.key.startsWith('Arrow')) {
+    if (this.viewer.selectedAnnot() && e.key.startsWith('Arrow')) {
       e.preventDefault();
       const step = (e.shiftKey ? 10 : 1);
-      const vp = viewportFor(sel.page, 1);
-      const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
-      const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-      // Screen direction to page direction, which differs on rotated pages.
-      const det = vp.m[0] * vp.m[3] - vp.m[1] * vp.m[2];
-      const px = (vp.m[3] * dx - vp.m[2] * dy) / det, py = (vp.m[0] * dy - vp.m[1] * dx) / det;
-      const r = sel.annot.rect;
-      const { ghost: _g, ...rest } = sel.annot;
-      this.session!.replaceAnnot(sel.page, sel.annot, remapAnnot(rest as Annot, r, [r[0] + px, r[1] + py, r[2] + px, r[3] + py]), 'Move');
+      this.tools.nudge(e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0, e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0);
       return;
     }
     if (!this.session || this.pageEditor.isOpen) return;
@@ -2419,7 +2739,7 @@ export class App {
    * Moving around with the keyboard, wherever the keyboard is, unless a list, menu or box is using
    * the keys itself. Up and Down scroll; Page Up and Page Down move a screen; Left and Right turn the
    * page whenever the page is not wider than the window; Alt+Left and Alt+Right go back and forward
-   * after a jump. In One page view the arrows carry on to the next page at the end of a page.
+   * through the pages read. In One page view the arrows carry on to the next page at the end of a page.
    */
   private navigateByKey(e: KeyboardEvent, target: HTMLElement): boolean {
     if (e.ctrlKey || e.metaKey) return false;
@@ -2484,7 +2804,7 @@ export class App {
     const order: { page: PageRef; a: Annot }[] = [];
     for (const page of s.pages) {
       const vp = viewportFor(page, 1);
-      const items = page.annots.filter(a => !a.flat).map(a => {
+      const items = page.annots.filter(canPick).map(a => {
         const b = annotBounds(a), p0 = toScreen(vp, b[0], b[1]), p1 = toScreen(vp, b[2], b[3]);
         return { a, y: Math.min(p0[1], p1[1]), x: Math.min(p0[0], p1[0]) };
       }).sort((m, n) => Math.abs(m.y - n.y) > 4 ? m.y - n.y : m.x - n.x);
@@ -2548,6 +2868,8 @@ export class App {
       case 'zoom-in': this.zoomBy(1.18); return;
       case 'zoom-out': this.zoomBy(0.85); return;
       case 'fit-page': if (s) this.viewer.setFit('page'); return;
+      case 'tab-left': this.stepTab(-1); return;
+      case 'tab-right': this.stepTab(1); return;
       case 'close-tab': if (s) void this.closeSession(s).catch(err => reportError('Closing', err)); return;
       case 'pan': if (s) this.tools.setTool('hand'); return;
       case 'sticky': toolIn('edit', 'note'); return;
@@ -2567,6 +2889,7 @@ export class App {
       case 'multiselect': toolIn('edit', 'multiselect'); return;
       case 'lasso': toolIn('edit', 'lasso'); return;
       case 'stamper': if (s) { if (this.mode !== 'edit') this.setMode('edit'); void this.insertImage().catch(err => reportError('Stamper', err)); } return;
+      case 'figures': if (s) { this.showPage(); void showFigures(this).catch(err => reportError('Figures', err)); } return;
       case 'signature': if (s) { if (this.mode !== 'edit') this.setMode('edit'); void this.chooseSignature().catch(err => reportError('Signature', err)); } return;
       case 'cut': {
         const chosen = this.viewer.selectedAnnots();
@@ -2580,6 +2903,12 @@ export class App {
         if (chosen && s) { this.clip = { annots: [...chosen.annots], pageId: chosen.page.id }; this.pasteClip(); }
         return;
       }
+      case 'group': this.tools.group(); return;
+      case 'ungroup': this.tools.ungroup(); return;
+      case 'stack-front': this.stackSelection('front'); return;
+      case 'stack-forward': this.stackSelection('forward'); return;
+      case 'stack-backward': this.stackSelection('backward'); return;
+      case 'stack-back': this.stackSelection('back'); return;
       case 'lookup': this.study.lookupSelection(); return;
       case 'lookup-toggle': this.study.toggleLookup(); return;
       case 'markdown': toolIn('edit', 'markdown'); return;
@@ -2592,17 +2921,14 @@ export class App {
       case 'new': void this.createDocument().catch(err => reportError('Creating the document', err)); return;
       case 'save': case 'save-as': if (s) void this.save(id === 'save-as').catch(err => reportError('Saving', err)); return;
       case 'fullscreen': void this.fullscreen(); return;
+      case 'present': if (s) void present(this).catch(err => reportError('Presenting', err)); return;
       case 'find': if (s) this.panels.show('search'); return;
       case 'next-result': this.panels.search.step(1); return;
       case 'prev-result': this.panels.search.step(-1); return;
       case 'print': if (s) void this.print().catch(err => reportError('Printing', err)); return;
       case 'speech': if (s) void this.readAloud(); return;
       case 'edit-mode': if (s) this.setMode(this.mode === 'edit' ? 'view' : 'edit'); return;
-      case 'actions': {
-        if (this.mode !== 'view') this.setMode('view');
-        this.row.buttonFor(this.cmd.actions)?.click();
-        return;
-      }
+      case 'actions': this.row.buttonFor(this.cmd.actions)?.click(); return;
       case 'help': void this.showHelp(); return;
     }
   }
@@ -2610,9 +2936,13 @@ export class App {
   deleteSelection() {
     const chosen = this.viewer.selectedAnnots();
     if (!chosen || !this.session) return;
+    // Locked objects can be chosen in the Layers panel, but stay until they are unlocked.
+    const gone = chosen.annots.filter(a => !a.locked);
+    if (gone.length < chosen.annots.length) toast('Locked objects are not deleted. Unlock them first.', 'info');
+    if (!gone.length) return;
     this.viewer.select(null);
-    if (chosen.annots.length > 1) this.session.removeMany(chosen.page, chosen.annots);
-    else this.session.removeAnnot(chosen.page, chosen.annots[0]);
+    if (gone.length > 1) this.session.removeMany(chosen.page, gone);
+    else this.session.removeAnnot(chosen.page, gone[0]);
     this.onSelection();
   }
 
@@ -2687,7 +3017,7 @@ export class App {
 
   setReading(mode: 'normal' | 'night' | 'sepia') {
     this.reading = mode;
-    this.viewer.scroller.dataset.reading = mode;
+    this.viewer.setReading(mode);
     this.syncRibbon();
   }
 
@@ -2757,14 +3087,31 @@ export class App {
       const ok = (await dest.queryPermission?.({ mode: 'readwrite' })) === 'granted' || (await dest.requestPermission?.({ mode: 'readwrite' })) === 'granted';
       if (!ok) dest = null;
     }
+    this.whyNotSaved.delete(session);
+    if (dest && await this.changedOutside(session, dest)) {
+      const choice = await openDialog<'as' | 'replace' | null>('This file changed outside Meletiq PDF',
+        h('p', null, `Another program changed, moved or deleted "${session.name}" since you opened or saved it here. Saving here would replace what is there now. "Save as" keeps both.`),
+        [{ label: 'Cancel', value: null }, { label: 'Replace it', value: 'replace', danger: true }, { label: 'Save as…', value: 'as', primary: true }], null);
+      if (!choice) { this.whyNotSaved.set(session, 'Another program changed the file on disk, and saving was cancelled.'); return false; }
+      if (choice === 'as') dest = null;
+    }
     if (!dest) {
       dest = await this.destination(session.name);
       if (!dest) return false;
     }
+    const began = performance.now();
     try {
       const revision = session.revision;
       const [snapshot] = await Promise.all([session.snapshotForSave(), session.preserveSources()]);
-      const { blob, warnings } = await buildFile(snapshot, snapshot.pendingOptions);
+      const { blob, warnings } = await buildFile(snapshot, snapshot.pendingOptions, snapshot.pages,
+        undefined, async (problem, way) => {
+          if (this.otherWays.get(session) === way) return true;
+          const to = await this.askOtherWay(session, dest!, problem, way);
+          if (!to) return false;
+          dest = to;
+          this.otherWays.set(session, way);
+          return true;
+        });
       try {
         await this.writeTo(dest, blob, session.name);
       } catch (err) {
@@ -2774,16 +3121,80 @@ export class App {
       }
       // Remembered as made on this PC, so its own buttons and page actions run when it is opened again.
       await rememberSaved(snapshot, blob);
-      if (dest !== 'download') await this.afterSave(session, dest, revision);
+      if (dest !== 'download') {
+        await this.afterSave(session, dest, revision);
+        // The file is written by now, so nothing here may make the save look failed.
+        await this.noteDisk(session, dest, blob).catch(() => { session.disk = null; });
+        await pageVideosSaved(session, snapshot.pages.map(p => p.id));
+      }
       else { session.dirty = session.revision !== revision; session.emit({ kind: 'meta' }); }
       if (!session.dirty) void dropJournal(session.id);
+      logNote(`Saved ${snapshot.pages.length} pages, ${formatSize(blob.size)}, in ${((performance.now() - began) / 1000).toFixed(1)} s${warnings.length ? `. ${warnings[0]}` : ''}`);
       toast(`Saved ${session.name} (${formatSize(blob.size)}).${session.dirty ? ' Newer edits remain unsaved.' : ''}`, 'ok');
       if (warnings.length) toast(warnings.slice(0, 3).join(' '), 'info', 8000);
       return true;
     } catch (err) {
-      reportError('Saving', err);
+      if (err instanceof SaveDeclined) {
+        this.whyNotSaved.set(session, err.problem.why);
+        toast(`${session.name} was not saved. The file on disk is unchanged and your edits are still open here.`, 'info', 8000);
+        return false;
+      }
+      const problem = err instanceof SaveProblem ? err : new SaveProblem('Something went wrong while saving.', String((err as Error)?.message ?? err));
+      if (problem !== err) logError('Saving', err);
+      this.whyNotSaved.set(session, problem.why);
+      await openDialog('This file could not be saved', this.saveReason(session, problem), [{ label: 'Close', value: true, primary: true }], true);
       return false;
     }
+  }
+
+  /** Documents that are saved another way, into a file chosen for it, so later saves do not ask again. */
+  private otherWays = new WeakMap<Session, OtherWay>();
+  /** Why the last save of a document did not happen, for whoever asked for it. */
+  readonly whyNotSaved = new WeakMap<Session, string>();
+
+  /** Whether another program changed, moved or deleted the file since it was opened or saved here. */
+  private async changedOutside(session: Session, dest: FileSystemFileHandle): Promise<boolean> {
+    const was = session.disk;
+    if (!was) return false;
+    const now = await dest.getFile().catch(() => null);
+    if (!now) return true;
+    if (now.size === was.size && now.lastModified === was.when) return false;
+    if (now.size !== was.size) return true;
+    // Sync and backup programs often write the same content again, which changes nothing.
+    try { return await fingerprint(now) !== await was.print(); } catch { return true; }
+  }
+
+  private async noteDisk(session: Session, dest: FileSystemFileHandle, blob: Blob) {
+    const print = fingerprint(blob), now = await dest.getFile().catch(() => null);
+    print.catch(() => {});
+    session.disk = now && { size: now.size, when: now.lastModified, print: () => print };
+  }
+
+  /** The reason a save did not work, in plain words, with the technical cause for whoever wants to report it. */
+  private saveReason(session: Session, problem: SaveProblem, more = ''): HTMLElement {
+    return h('div', { class: 'save-reason' },
+      h('p', null, h('strong', null, 'Why: '), problem.why),
+      h('p', null, `The file on disk was not changed, and your edits to "${session.name}" are still open here.${more ? ` ${more}` : ''}`),
+      h('details', null, h('summary', null, 'Technical details'), h('p', { class: 'save-detail' }, problem.detail), h('p', null, 'This is also in the error log. Settings, General and help, opens its folder.')));
+  }
+
+  /**
+   * The normal way to save did not work, but another did. It goes to a separate file, so the original always stays
+   * as it is. Returns where to save it, or null.
+   */
+  private async askOtherWay(session: Session, dest: FileSystemFileHandle | 'download', problem: SaveProblem, way: OtherWay): Promise<FileSystemFileHandle | 'download' | null> {
+    const pictures = way === 'pictures';
+    const ok = await openDialog<boolean>('This file could not be saved the normal way',
+      this.saveReason(session, problem, pictures
+        ? 'Only pictures of its pages can be saved. That is not recommended: the file grows many times bigger, and its real text, links and contents list are lost.'
+        : 'You can save it as a separate copy with its real text and pictures.'),
+      [{ label: 'Cancel', value: false }, { label: pictures ? 'Save as pictures… (not recommended)' : 'Save as…', value: true, primary: !pictures, danger: pictures }], false);
+    if (!ok) return null;
+    const same = async (to: FileSystemFileHandle | 'download') => to !== 'download' && !!session.handle && await session.handle.isSameEntry(to).catch(() => true);
+    if (!(await same(dest))) return dest;
+    const to = await this.destination(session.name.replace(/(\.pdf)?$/i, pictures ? ' (pictures).pdf' : ' (copy).pdf'));
+    if (to && await same(to)) { toast('That is the original file. Choose another name.', 'info'); return null; }
+    return to;
   }
 
   /** The file could not be written, for example it is read-only. The work is safe, so offer elsewhere. */
@@ -2864,16 +3275,17 @@ export class App {
       if (chosen.has(p)) {
         next.push({
           ...p, id: uid(), ghostsLoaded: p.ghostsLoaded,
-          annots: p.annots.filter(a => !a.ghost).map(a => ({ ...a, id: uid() })), removed: [...p.removed],
+          annots: cloneAnnots(p.annots, 'page'), removed: [...p.removed],
         });
       }
     }
     s.setPages(next, 'Duplicate page');
   }
 
-  async insertBlank(at = this.viewer.current, before = false) {
+  /** A new page like the one here. A colour picked from the page wins over the page's main one. */
+  async insertBlank(at = this.viewer.current, before = false, colour: string | null = null) {
     const s = this.session, page = s?.pages[at]; if (!s || !page) return;
-    const defaults = await this.pageDefaults(s,page);
+    const defaults = await this.pageDefaults(s,page,colour);
     if (!this.sessions.includes(s) || !s.pages.includes(page)) return;
     const added = await s.addSource(makePaperPdf({title:'Page', ...defaults, paper:defaults.paper ?? 'blank', pages:1}), 'New page.pdf');
     if (!this.sessions.includes(s) || !s.pages.includes(page)) return;
@@ -3171,7 +3583,16 @@ export class App {
         window.open(url, '_blank', 'noopener');
       },
       playFile: (session, name) => this.playPinnedFile(session, name),
-      message: text => { void alertDialog('Message from this PDF', text); },
+      message: (text, canStop) => openDialog('Message from this PDF', h('p', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } }, text.slice(0, 2000)),
+        [...(canStop ? [{ label: 'Stop this PDF’s scripts', value: true }] : []), { label: 'OK', value: false, primary: true }], false),
+      askUrl: (url, canStop) => {
+        let site = url;
+        try { const u = new URL(url); site = u.host || url; } catch { /* Shown as it is. */ }
+        return openDialog<'open' | 'no' | 'stop'>('This PDF wants to open a web page', h('div', null,
+          h('p', null, 'You did not press anything: a script in the PDF asks for this. Open it only if you expected it.'),
+          h('p', null, h('strong', null, site)), h('p', { class: 'save-detail', style: { overflowWrap: 'anywhere' } }, url.slice(0, 500))),
+        [...(canStop ? [{ label: 'Stop this PDF’s scripts', value: 'stop' as const }] : []), { label: 'Open', value: 'open' }, { label: 'Don’t open', value: 'no', primary: true }], 'no');
+      },
       print: session => { if (session === this.session) void this.print(); },
       redraw: session => { for (const pane of this.panes) if (pane.session === session) { for (const v of pane.viewer.views.values()) v.needsRender = true; pane.viewer.schedule(); } },
     });
@@ -3194,7 +3615,11 @@ export class App {
     }
     if (hit) {
       if (this.session !== session) { this.activate(session); await new Promise(r => requestAnimationFrame(r)); }
-      this.openAttachment(hit.a);
+      const { p, a } = hit;
+      if (!a.media) { this.openAttachment(a); return; }
+      // It has a place of its own, so it plays there.
+      if (this.viewer.current !== session.pages.indexOf(p)) this.viewer.goTo(session.pages.indexOf(p));
+      requestAnimationFrame(() => this.viewer.views.get(p.id)?.media?.play(a.id));
       return;
     }
     for (const src of session.sources.values()) {
@@ -3216,23 +3641,13 @@ export class App {
 
   /** The bytes of a pinned file, whether it was added now or was already in the PDF. */
   private async attachmentBlob(a: Annot): Promise<Blob | null> {
-    const f = a.attachment;
-    if (!f) return null;
-    if (f.blob) return f.blob;
-    const s = this.session;
-    if (!s || !f.fileId) return null;
-    const page = s.pages.find(p => p.annots.includes(a));
-    const src = page?.source ? s.sources.get(page.source) : null;
-    if (!src) return null;
-    const got = await src.pdf.getAttachmentContent(f.fileId) as unknown as { content?: Uint8Array } | Uint8Array | null;
-    const bytes = got instanceof Uint8Array ? got : got?.content;
-    if (!bytes) return null;
-    // Kept on the note, so it plays at once next time and is saved again if the note is moved.
-    f.blob = new Blob([bytes as BlobPart], { type: f.mime || (f.voice ? 'audio/webm' : f.video ? 'video/webm' : '') });
-    return f.blob;
+    const s = this.session, page = s?.pages.find(p => p.annots.includes(a));
+    return s && page ? pinnedBlob(s, page, a) : a.attachment?.blob ?? null;
   }
 
   openAttachment(a: Annot) {
+    const own = a.media ? this.session?.pages.find(p => p.annots.includes(a)) : undefined;
+    if (own) { void editMedia(this, this.session!, own, a).catch(err => reportError('Opening it', err)); return; }
     void (async () => {
       const f = a.attachment;
       const blob = await this.attachmentBlob(a);
@@ -3800,18 +4215,19 @@ export class App {
     const s = this.session;
     if (!s) return;
     const f = await formDialog('Compress', [
-      { key: 'level', label: 'Level', type: 'select', value: 'medium', options: [{ value: 'light', label: 'Light: best quality' }, { value: 'medium', label: 'Medium: balanced' }, { value: 'strong', label: 'Strong: smallest file' }] },
-    ], 'Compress', 'Shrinks pictures inside the PDF and removes unused data. Text stays sharp.');
+      { key: 'level', label: 'Level', type: 'select', value: 'smart', options: [{ value: 'smart', label: 'Smart: pictures look the same' }, { value: 'light', label: 'Light: slightly softer pictures' }, { value: 'medium', label: 'Medium: softer pictures, smaller file' }, { value: 'strong', label: 'Strong: smallest file' }] },
+    ], 'Compress', 'Shrinks pictures inside the PDF, removes unused data and saves a copy. Text stays sharp. Smart finds the smallest form for each picture that still looks the same, and leaves a picture as it is when there is none. It takes longer.');
     if (!f) return;
-    const levels = { light: { quality: 0.85, maxSide: 2600 }, medium: { quality: 0.72, maxSide: 1800 }, strong: { quality: 0.55, maxSide: 1200 } };
+    const levels: Record<string, NonNullable<BuildOptions['compress']>> = { smart: { smart: true }, light: { quality: 0.85, maxSide: 2600 }, medium: { quality: 0.72, maxSide: 1800 }, strong: { quality: 0.55, maxSide: 1200 } };
     const before = [...s.sources.values()].reduce((n, x) => n + x.blob.size, 0);
     let after = 0;
     const ok = await this.exportFile(`${baseName(s.name)}-compressed.pdf`, PDF_TYPES, 'Compressing', async p => {
-      const { blob } = await buildFile(s, { compress: levels[f.level as keyof typeof levels] }, s.pages, x => p.set(x, 'Working…'));
+      const { blob } = await buildFile(s, { compress: levels[String(f.level)] }, s.pages, x => p.set(x, 'Working…'));
       after = blob.size;
       return blob;
     });
-    if (ok && before) toast(`${formatSize(before)} → ${formatSize(after)} (${Math.max(0, Math.round((1 - after / before) * 100))}% smaller).`, 'ok', 6000);
+    if (ok && f.level === 'smart' && after > before * 0.98) toast('Saved a copy, but it is about the same size: the pictures in this file cannot get smaller without a visible change.', 'info', 7000);
+    else if (ok && before) toast(`${formatSize(before)} → ${formatSize(after)} (${Math.max(0, Math.round((1 - after / before) * 100))}% smaller).`, 'ok', 6000);
   }
 
   async ocrDialog() {
@@ -3895,58 +4311,61 @@ export class App {
       body), [{ label: 'Close', value: true, primary: true }], true, undefined, true);
   }
 
-  async readAloud() {
+  /** Reads from selected text, a chosen spot, or the top of this page; pressed again, it stops. */
+  async readAloud(spot?: PageSpot) {
     const s = this.session;
     if (!s) return;
     if (!('speechSynthesis' in window)) { toast('Read aloud is not available on this PC.', 'info'); return; }
-    if (this.speaking) { this.stopReading(); return; }
-    const run = ++this.speechRun;
-    const live = () => run === this.speechRun && this.session === s;
-    this.setSpeaking(true);
-    try {
-      for (let i = this.viewer.current; i < s.pages.length && live(); i++) {
-        const page = s.pages[i];
-        const src = page.source ? s.sources.get(page.source) : null;
-        if (!src) continue;
-        const lines = await linesOf(src.pdf, page.index);
-        // Stopped, or another document opened, while the page text was being read.
-        if (!live()) return;
-        const text = lines.map(l => l.text).join(' ').trim();
-        if (!text) continue;
-        this.viewer.goTo(i);
-        await new Promise<void>(res => {
-          const u = new SpeechSynthesisUtterance(text);
-          // Stop ends this wait itself: Windows does not always report a cancelled voice.
-          const done = () => {
-            u.onend = u.onerror = null;
-            if (this.speechWait?.done === done) this.speechWait = null;
-            res();
-          };
-          u.onend = done;
-          u.onerror = done;
-          this.speechWait = { run, done };
-          speechSynthesis.speak(u);
-        });
-      }
-    } finally {
-      if (run === this.speechRun) this.setSpeaking(false);
+    if (this.speech.on && !spot) { this.stopReading(); return; }
+    const from = spot ?? this.selectionSpot();
+    const page = from?.page ?? s.pages[this.viewer.current];
+    if (!page) return;
+    // The sentence under the spot, or else the nearest one below it.
+    const pick = from && ((list: { boxes: Box[] }[]) => {
+      const [x, y] = from.point;
+      const gap = (b: Box) => Math.hypot(Math.max(b.x0 - x, 0, x - b.x1), Math.max(b.y0 - y, 0, y - b.y1) * 3);
+      const far = list.map(p => Math.min(...p.boxes.map(gap)));
+      return far.indexOf(Math.min(...far));
+    });
+    await this.speech.read({ pages: () => s.pages, pdfOf: p => (p.source ? s.sources.get(p.source)?.pdf : null) ?? null }, page, pick);
+  }
+
+  /** Where the selected text starts on its page. */
+  private selectionSpot(): PageSpot | undefined {
+    const sel = window.getSelection(), session = this.session;
+    if (!session || !sel?.rangeCount || sel.isCollapsed || !this.viewer.scroller.contains(sel.anchorNode)) return;
+    const r = [...sel.getRangeAt(0).getClientRects()].find(b => b.width > 1 && b.height > 1);
+    if (!r) return;
+    for (const v of this.viewer.views.values()) {
+      const box = v.el.getBoundingClientRect(), x = r.left + 2, y = r.top + r.height / 2;
+      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) return { session, page: v.page, point: toPdf(v.vp, x - box.left, y - box.top) };
     }
   }
 
   /** Stops Read aloud at once, including a reading still waiting for its page text. */
-  stopReading() {
-    if (!this.speaking) return;
-    const wait = this.speechWait?.run === this.speechRun ? this.speechWait : null;
-    this.speechRun++;
-    speechSynthesis.cancel();
-    wait?.done();
-    this.setSpeaking(false);
-  }
+  stopReading() { this.speech.stop(); }
 
-  private setSpeaking(on: boolean) {
-    this.speaking = on;
-    this.speechBar.hidden = !on;
-    this.syncRibbon();
+  /** Marks the sentence being read and keeps it in view, unless the reader has scrolled away to look at something else. */
+  private followReading(now: Passage | null, before: Passage | null, jumped: boolean) {
+    const view = this.viewer.scroller.getBoundingClientRect();
+    const place = (p: Passage) => {
+      const v = this.viewer.views.get(p.page.id);
+      if (!v || !p.boxes.length) return null;
+      const top = v.el.getBoundingClientRect().top, ys = p.boxes.flatMap(b => [toScreen(v.vp, b.x0, b.y0)[1], toScreen(v.vp, b.x1, b.y1)[1]]);
+      return { top: top + Math.min(...ys), bottom: top + Math.max(...ys) };
+    };
+    const last = before && place(before);
+    const watching = jumped || !before || (!!last && last.bottom > view.top && last.top < view.bottom);
+    this.redrawMatches();
+    if (!now || !watching || !this.session) return;
+    const at = place(now);
+    if (at) {
+      if (at.top < view.top + 50 || at.bottom > view.bottom - Math.min(140, view.height * 0.25)) this.viewer.scroller.scrollBy({ top: at.top - view.top - view.height * 0.28, behavior: 'smooth' });
+      return;
+    }
+    const vp = viewportFor(now.page, this.viewer.scale);
+    const top = now.boxes.length ? Math.min(...now.boxes.flatMap(b => [toScreen(vp, b.x0, b.y0)[1], toScreen(vp, b.x1, b.y1)[1]])) : 0;
+    this.viewer.goTo(this.session.indexOfPage(now.page), Math.max(0, top - view.height * 0.28));
   }
 
   // ---- Search highlights ----
@@ -3955,7 +4374,15 @@ export class App {
     const search = this.panels.search;
     const list = search.matchesFor(v.page.id);
     const cur = search.matches[search.current];
-    v.matches.replaceChildren(...list.flatMap(m => m.boxes.map(b => {
+    const spoken = this.speech.reader.current;
+    const reading = spoken?.page.id !== v.page.id ? [] : spoken.boxes.map(b => {
+      const p0 = toScreen(v.vp, b.x0, b.y0), p1 = toScreen(v.vp, b.x1, b.y1);
+      return h('div', { class: 'reading-now', style: {
+        left: `${Math.min(p0[0], p1[0]) - 2}px`, top: `${Math.min(p0[1], p1[1])}px`,
+        width: `${Math.abs(p1[0] - p0[0]) + 4}px`, height: `${Math.abs(p1[1] - p0[1])}px`,
+      } });
+    });
+    v.matches.replaceChildren(...reading, ...list.flatMap(m => m.boxes.map(b => {
       const p0 = toScreen(v.vp, b.x, b.y), p1 = toScreen(v.vp, b.x + b.w, b.y + b.h);
       return h('div', {
         class: `match${m === cur ? ' current' : ''}`,
@@ -4000,10 +4427,6 @@ export class App {
       siblings.indexOf(s) < siblings.length - 1 ? { label: 'Close tabs to the right', icon: 'close', run: () => this.closeTabs(siblings.slice(siblings.indexOf(s) + 1)) } : null,
       null, {label:this.splitView?'Close all on this side':'Close all',icon:'close',run:()=>this.closeTabs(siblings)},
     ]);
-  }
-
-  private async closeTabs(tabs: Session[]) {
-    for (const tab of [...tabs]) { await this.closeSession(tab); if (this.sessions.includes(tab)) break; }
   }
 
   private scheduleWorkspace() {

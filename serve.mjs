@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('./dist/', import.meta.url));
 const extra = fileURLToPath(new URL('./tests/fixtures/', import.meta.url));
-const output = fileURLToPath(new URL('./tests/output/', import.meta.url));
+const output = process.env.PDFY_TEST_OUTPUT ?? fileURLToPath(new URL('./tests/output/', import.meta.url));
 const types = {
   '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json',
   '.wasm': 'application/wasm', '.svg': 'image/svg+xml', '.png': 'image/png', '.pdf': 'application/pdf', '.gz': 'application/gzip', '.ttf': 'font/ttf',

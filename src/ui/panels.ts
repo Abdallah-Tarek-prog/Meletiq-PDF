@@ -4,12 +4,19 @@ import { isCancelled, renderToCanvas, type PDFDocumentProxy } from '../core/engi
 import { segsToSvg, shapeOf } from '../core/geometry';
 import { uid, viewportFor, type Annot, type PageRef } from '../core/model';
 import type { Session } from '../core/session';
+import { canStack, originalLook } from '../core/stack';
+import { animate, cleanAnim, EFFECTS, isLine, MAX_MS, MAX_STEP, STARTS, type Anim, type Effect, type StepStart } from '../core/steps';
+import { looksToRead, readLooks } from '../features/looks';
 import { searchDocument, type Match } from '../features/search';
 import { followDest, loadGhosts } from '../view/widgets';
 import type { App } from '../app';
-import { clear, downloadBlob, h, icon, pickFiles, safe } from './dom';
+import { clear, downloadBlob, h, icon, pickFiles, reportError, safe } from './dom';
+import { dragRows } from './draglist';
+import { besideRow, changeDetails, KIND_NAMES, layerRows, movesTo, type LayerRow } from './layerlist';
+import { present } from './present';
 import { getSettings } from '../core/settings';
 import { attachAutocorrect } from '../study/autocorrect';
+import { attachNavigationColors, authorColour, bookmarkColour, chapterColour, chapterKeys, colourDot, contentsOf, onNavigationColors, paletteButton } from './navigationColors';
 
 export type PanelId = 'thumbs' | 'outline' | 'comments' | 'bookmarks' | 'search' | 'layers' | 'attachments';
 
@@ -75,6 +82,7 @@ export class Panels {
   }
 
   attach(s: Session | null) {
+    attachNavigationColors(s);
     for (const p of Object.values(this.panels)) p.attach?.(s);
     if (this.active) this.panels[this.active].show();
   }
@@ -90,26 +98,29 @@ export async function drawAnnotsOnCanvas(c: HTMLCanvasElement, page: PageRef, k:
   if (!ctx) return;
   const [a0, b0, c0, d0, e0, f0] = viewportFor(page, k).m;
   for (const a of page.annots) {
-    if (a.ghost) continue;
+    if (a.ghost || a.hidden) continue;
     ctx.save();
     ctx.setTransform(a0, b0, c0, d0, e0, f0);
-    ctx.globalAlpha = a.opacity;
+    const look = originalLook(a), picture = look?.blob ?? (a.kind === 'image' ? a.image?.blob : undefined);
+    ctx.globalAlpha = look ? 1 : a.opacity;
     if (a.kind === 'highlight' || a.marker) ctx.globalCompositeOperation = 'multiply';
-    if (a.kind === 'image' && a.image) {
+    if (picture) {
       try {
-        const bmp = await createImageBitmap(a.image.blob, { resizeWidth: Math.max(8, Math.min(260, a.image.width)), resizeQuality: 'low' });
-        const [x0, y0, x1, y1] = a.rect;
+        const bmp = await createImageBitmap(picture, { resizeWidth: Math.max(8, Math.min(260, a.image?.width ?? 260)), resizeQuality: 'low' });
+        const [x0, y0, x1, y1] = look?.rect ?? a.rect;
         const w = x1 - x0, ht = y1 - y0;
         ctx.translate(x0 + w / 2, y0 + ht / 2);
-        ctx.rotate(((a.angle ?? 0) * Math.PI) / 180);
+        ctx.rotate(((look ? 0 : a.angle ?? 0) * Math.PI) / 180);
         ctx.scale(1, -1);
         ctx.drawImage(bmp, -w / 2, -ht / 2, w, ht);
         bmp.close();
       } catch { /* A thumbnail can live without it. */ }
     } else {
       const shape = shapeOf(a);
-      if (shape.fill.length && (a.kind === 'highlight' || a.kind === 'arrow' || a.kind === 'note' || a.fill)) {
-        ctx.fillStyle = a.kind === 'highlight' || a.kind === 'arrow' || a.kind === 'note' ? a.color : a.fill!;
+      // The filled part of any line is its arrowheads.
+      const ownColour = a.kind === 'highlight' || a.kind === 'note' || isLine(a);
+      if (shape.fill.length && (ownColour || a.fill)) {
+        ctx.fillStyle = ownColour ? a.color : a.fill!;
         ctx.fill(new Path2D(segsToSvg(shape.fill)));
       }
       if (shape.stroke.length) {
@@ -302,7 +313,7 @@ class ThumbPanel implements Panel {
     }
   }
 
-  private indexOf(page: PageRef) { return this.app.session?.pages.indexOf(page) ?? -1; }
+  private indexOf(page: PageRef) { return this.app.session?.indexOfPage(page) ?? -1; }
 
   private makeCell(page: PageRef): HTMLElement {
     const cell = h('div', { class: 'thumb-cell', draggable: true, role: 'button', tabindex: 0 },
@@ -388,51 +399,88 @@ class OutlinePanel implements Panel {
   el: HTMLElement;
   private body = h('div', { class: 'panel-body' });
   private loadedFor: Session | null = null;
+  /** The file the list was read from. Rescaling a page, or undoing it, puts another version in its place. */
+  private loadedPdf: PDFDocumentProxy | undefined;
+  /** The rows that can have a colour of their own: every chapter, and entries the author coloured. */
+  private marks: { row: HTMLElement; slot: number; key: string | null; author: string | null }[] = [];
+  private palette = paletteButton(() => this.loadedFor, () => this.marks.some(m => m.author));
 
   constructor(private app: App) {
-    this.el = h('section', { class: 'panel' }, h('header', { class: 'panel-head' }, h('h3', null, 'Contents')), this.body);
+    this.el = h('section', { class: 'panel' }, h('header', { class: 'panel-head' }, h('h3', null, 'Contents'), h('div', { class: 'panel-tools' }, this.palette)), this.body);
+    onNavigationColors(() => this.recolour());
   }
 
-  attach() { this.loadedFor = null; clear(this.body); }
+  /** Each filling of the list gets a number, so a slow one never adds its rows to a newer list. */
+  private run = 0;
+
+  attach() { this.run++; this.loadedFor = null; this.empty(); }
+
+  private empty() { clear(this.body); this.marks = []; this.palette.hidden = true; }
+
+  /** Repaints the rows where they are, so opened chapters and the scroll position stay. */
+  private recolour() {
+    const s = this.loadedFor;
+    if (!s) return;
+    for (const m of this.marks) {
+      const colour = chapterColour(s, m.slot, m.key, m.author);
+      if (colour) m.row.style.setProperty('--toc', colour); else m.row.style.removeProperty('--toc');
+    }
+  }
+
+  change(kind: string) { if (kind === 'structure') void this.show(); }
 
   async show() {
     const session = this.app.session;
-    if (!session || this.loadedFor === session) return;
+    const pdf = session?.sources.values().next().value?.pdf;
+    if (!session || (this.loadedFor === session && this.loadedPdf === pdf)) return;
     this.loadedFor = session;
-    clear(this.body);
-    const src = [...session.sources.values()][0];
-    let items: any[] | null = null;
-    try { items = src ? await src.pdf.getOutline() : null; } catch { /* Shown as empty. */ }
-    // PDFy's own bookmarks (drawn in rgb(1, 2, 3)) are shown under Bookmarks instead.
-    items = (items ?? []).filter(it => !(it.color && it.color[0] === 1 && it.color[1] === 2 && it.color[2] === 3));
-    if (!items.length) { this.body.append(h('p', { class: 'empty' }, 'This document has no contents list.')); return; }
-    this.body.append(this.list(items, src.pdf));
+    this.loadedPdf = pdf;
+    const run = ++this.run;
+    this.empty();
+    let items: any[] = [];
+    try { items = await contentsOf(session); } catch { /* Shown as empty. */ }
+    // Another document was chosen meanwhile; its own list is on the way.
+    if (run !== this.run) return;
+    if (!items.length || !pdf) { this.body.append(h('p', { class: 'empty' }, 'This document has no contents list.')); return; }
+    const tree = this.list(items, pdf);
+    this.recolour();
+    this.palette.hidden = !this.marks.length;
+    this.body.append(tree);
   }
 
-  private list(items: any[], pdf: PDFDocumentProxy): HTMLElement {
-    return h('ul', { class: 'tree' }, ...items.map(it => {
-      const link = h('button', {
-        class: 'tree-link', title: it.title,
-        onclick: safe(() => {
-          if (it.dest) return followDest(this.app.viewer, pdf, it.dest);
-          if (it.url) window.open(it.url, '_blank', 'noopener');
-        }),
-      }, it.title || 'Untitled');
-      if (!it.items?.length) return h('li', null, link);
-      const kids = this.list(it.items, pdf);
-      const toggle = h('button', { class: 'tree-toggle', 'aria-label': 'Expand', onclick: () => { kids.hidden = !kids.hidden; toggle.classList.toggle('closed', kids.hidden); } }, icon('chevDown', 14));
-      return h('li', null, h('div', { class: 'tree-row' }, toggle, link), kids);
+  /**
+   * Each chapter has its own colour, shared by everything inside it; rows get quieter with depth.
+   * A single title holding the whole book is not a chapter, so the colours start one level below it.
+   */
+  private list(items: any[], pdf: PDFDocumentProxy, depth = 0, coloured = false): HTMLElement {
+    const chapters = !coloured && items.length > 1;
+    const keys = chapters ? chapterKeys(items) : [];
+    return h('ul', { class: 'tree' }, ...items.map((it, i) => {
+      const key = chapters ? keys[i] : null, author = authorColour(it);
+      const row = this.row(it, pdf, chapters ? 0 : coloured ? depth : -1, coloured || chapters, key);
+      if (chapters || author) this.marks.push({ row, slot: i, key, author });
+      return row;
     }));
+  }
+
+  private row(it: any, pdf: PDFDocumentProxy, depth: number, coloured: boolean, key: string | null): HTMLElement {
+    const level = depth < 0 ? 'book' : String(Math.min(depth, 3));
+    const link = h('button', {
+      class: 'tree-link', title: it.title,
+      onclick: safe(() => {
+        if (it.dest) return followDest(this.app.viewer, pdf, it.dest);
+        if (it.url) window.open(it.url, '_blank', 'noopener');
+      }),
+    }, it.title || 'Untitled');
+    const dot = key === null ? null : colourDot(this.loadedFor!, 'contents', key, `Colour of ${it.title || 'Untitled'}`);
+    if (!it.items?.length) return h('li', { 'data-level': level }, h('div', { class: 'tree-row' }, h('span', { class: 'tree-toggle leaf', 'aria-hidden': 'true' }), link, dot));
+    const kids = this.list(it.items, pdf, depth + 1, coloured);
+    const toggle = h('button', { class: 'tree-toggle', 'aria-label': 'Expand', onclick: () => { kids.hidden = !kids.hidden; toggle.classList.toggle('closed', kids.hidden); } }, icon('chevDown', 14));
+    return h('li', { 'data-level': level }, h('div', { class: 'tree-row' }, toggle, link, dot), kids);
   }
 }
 
 // ---- Comments ----
-
-const KIND_NAMES: Record<string, string> = {
-  highlight: 'Highlight', underline: 'Underline', strikeout: 'Strikeout', squiggly: 'Squiggly', ink: 'Drawing', rect: 'Rectangle',
-  ellipse: 'Ellipse', line: 'Line', arrow: 'Arrow', polygon: 'Polygon', polyline: 'Polyline', cloud: 'Cloud', text: 'Text', callout: 'Callout',
-  attachment: 'File', note: 'Note', stamp: 'Stamp', image: 'Image', measure: 'Measurement', redact: 'Redaction', whiteout: 'White-out', link: 'Link',
-};
 
 class CommentsPanel implements Panel {
   el: HTMLElement;
@@ -540,11 +588,13 @@ class CommentsPanel implements Panel {
 class BookmarksPanel implements Panel {
   el: HTMLElement;
   private body = h('div', { class: 'panel-body' });
+  private palette = paletteButton(() => this.app.session);
 
   constructor(private app: App) {
+    onNavigationColors(() => this.recolour());
     this.el = h('section', { class: 'panel' },
       h('header', { class: 'panel-head' }, h('h3', null, 'Bookmarks'),
-        h('div', { class: 'panel-tools' }, h('button', { class: 'icon-btn', title: 'Bookmark this page (Ctrl+B)', 'aria-label': 'Bookmark this page', onclick: () => this.add() }, icon('bookmarkAdd', 16)))),
+        h('div', { class: 'panel-tools' }, this.palette, h('button', { class: 'icon-btn', title: 'Bookmark this page (Ctrl+B)', 'aria-label': 'Bookmark this page', onclick: () => this.add() }, icon('bookmarkAdd', 16)))),
       this.body);
   }
 
@@ -565,8 +615,10 @@ class BookmarksPanel implements Panel {
     const s = this.app.session;
     if (this.el.hidden) return;
     clear(this.body);
+    this.palette.hidden = true;
     if (!s) return;
-    const rows = s.bookmarks.map(b => ({ b, index: s.pages.findIndex(p => p.id === b.pageId) })).filter(r => r.index >= 0).sort((x, y) => x.index - y.index);
+    const rows = s.bookmarks.map(b => ({ b, index: s.indexOfId(b.pageId) })).filter(r => r.index >= 0).sort((x, y) => x.index - y.index);
+    this.palette.hidden = !rows.length;
     if (!rows.length) {
       this.body.append(h('div', { class: 'empty bm-empty' }, icon('bookmark', 28),
         h('p', null, 'No bookmarks yet.'),
@@ -581,12 +633,21 @@ class BookmarksPanel implements Panel {
         h('button', { class: 'bm-go', title: `Go to page ${index + 1}`, 'aria-label': `Go to page ${index + 1}`, onclick: () => this.app.viewer.goTo(index) },
           icon('bookmark', 14), h('span', { class: 'bm-page' }, String(index + 1))),
         title,
+        colourDot(s, 'bookmarks', b.id, `Colour of the bookmark on page ${index + 1}`),
         h('button', {
           class: 'icon-btn small', title: 'Remove', 'aria-label': 'Remove',
           onclick: () => { s.bookmarks = s.bookmarks.filter(x => x !== b); s.markDirty(); this.draw(); this.app.syncBookmarks(); },
         }, icon('close', 14)));
       this.body.append(row);
     }
+    this.recolour();
+  }
+
+  /** Bookmarks take the colours in page order, as chapters do. Only the colour changes, so a name being typed stays. */
+  private recolour() {
+    const s = this.app.session;
+    if (!s) return;
+    this.body.querySelectorAll<HTMLElement>('[data-bm]').forEach((row, i) => row.style.setProperty('--toc', bookmarkColour(s, i, row.dataset.bm!)));
   }
 }
 
@@ -790,34 +851,217 @@ class AttachmentsPanel implements Panel {
 
 // ---- Layers ----
 
+/** The objects on the page being read, how they appear when presenting, and the layers the PDF came with. */
 class LayersPanel implements Panel {
   el: HTMLElement;
-  private body = h('div', { class: 'panel-body' });
+  private title = h('h4', { class: 'layer-title' });
+  private objects = h('div', { class: 'obj-list', role: 'list', 'aria-label': 'Objects, front to back' });
+  private anim = h('div', { class: 'obj-anim' });
+  private layers = h('div', { class: 'pdf-layers' });
+  private rows: LayerRow[] = [];
+  /** Groups whose objects are folded away. */
+  private closed = new Set<string>();
 
   constructor(private app: App) {
-    this.el = h('section', { class: 'panel' }, h('header', { class: 'panel-head' }, h('h3', null, 'Layers')), this.body);
+    this.el = h('section', { class: 'panel' }, h('header', { class: 'panel-head' }, h('h3', null, 'Layers')),
+      h('div', { class: 'panel-body' }, this.title, this.objects), this.anim, this.layers);
+    this.objects.addEventListener('keydown', e => this.key(e));
+    dragRows(this.objects, (key, above) => {
+      const row = this.rows.find(r => r.key === key), over = this.rows.find(r => r.key === above);
+      if (row) this.reorder(row.ids, over ? over.ids.filter(id => !row.ids.includes(id)) : null);
+    });
   }
 
-  async show() {
-    const session = this.app.session;
-    clear(this.body);
+  show() { this.draw(); void this.showLayers(); }
+
+  attach() { this.closed.clear(); }
+
+  /** Added pages can bring layers, and a rescaled page comes from a new version of the file. */
+  change(kind: string) {
+    if (kind === 'structure') void this.showLayers();
+    if (kind !== 'bookmarks') this.draw();
+  }
+
+  private page() { return this.app.session?.pages[this.app.viewer.current]; }
+
+  /** The objects chosen on this page. */
+  private chosen(): Annot[] {
+    const now = this.app.viewer.selectedAnnots();
+    return now && now.page === this.page() ? now.annots : [];
+  }
+
+  private draw() {
+    const page = this.page(), focused = document.activeElement as HTMLElement | null;
+    // A name or a time being typed stays; leaving its box draws the list again.
+    if (this.el.hidden || (focused?.tagName === 'INPUT' && this.el.contains(focused))) return;
+    const at = this.objects.contains(focused) ? { key: focused!.closest<HTMLElement>('[data-key]')?.dataset.key, part: focused!.dataset.part } : null;
+    const setting = this.anim.contains(focused) ? focused!.dataset.anim : undefined;
+    const chosen = new Set(this.chosen().map(a => a.id));
+    this.rows = page ? layerRows(page.annots, this.closed) : [];
+    this.title.textContent = page ? `Objects on page ${this.app.viewer.current + 1}` : '';
+    this.objects.replaceChildren(...this.rows.map(r => this.row(r, r.ids.every(id => chosen.has(id)))));
+    if (page && !this.rows.length) this.objects.append(h('p', { class: 'empty' }, 'Nothing has been added to this page yet.'));
+    this.drawAnim();
+    // The keyboard stays on the row or the setting it was on.
+    if (setting) this.anim.querySelector<HTMLElement>(`[data-anim="${setting}"]`)?.focus();
+    if (at) [...this.objects.querySelectorAll<HTMLElement>('[data-part]')].find(b => b.dataset.part === at.part && b.closest<HTMLElement>('[data-key]')!.dataset.key === at.key)?.focus();
+  }
+
+  private row(r: LayerRow, on: boolean): HTMLElement {
+    const flip = (part: 'hidden' | 'locked', ic: string, title: string) => h('button', {
+      class: `icon-btn small obj-${part}`, 'data-part': part, title, 'aria-label': `${title}: ${r.label}`, 'aria-pressed': String(r[part]),
+      onclick: () => this.setDetails(r.ids, { [part]: !r[part] }, title),
+    }, icon(ic, 14));
+    const fold = this.closed.has(r.key);
+    return h('div', { class: `obj-row${on ? ' on' : ''}${r.hidden ? ' is-hidden' : ''}`, role: 'listitem', 'data-key': r.key, draggable: r.movable, style: { paddingInlineStart: `${r.depth * 14}px` } },
+      r.group ? h('button', {
+        class: `tree-toggle${fold ? ' closed' : ''}`, 'data-part': 'fold', 'aria-label': fold ? 'Show its objects' : 'Fold its objects away', 'aria-expanded': String(!fold),
+        onclick: () => { if (fold) this.closed.delete(r.key); else this.closed.add(r.key); this.draw(); },
+      }, icon('chevDown', 14)) : null,
+      h('button', {
+        class: 'obj-name', 'data-part': 'name', 'aria-pressed': String(on), title: `${r.label}\n${r.group || !r.movable ? '' : 'Double-click or F2 to rename. '}Ctrl+click to choose several.${r.movable ? ' Drag, or Alt+Up and Alt+Down, to change the order' : ''}`,
+        // The list is drawn again after the first click, so the second one is told apart by its count.
+        onclick: (e: MouseEvent) => { const add = e.ctrlKey || e.metaKey || e.shiftKey; if (e.detail === 2 && !add) this.rename(r); else this.choose(r, add); },
+      }, icon(r.icon, 15), h('span', { class: 'obj-label', dir: 'auto' }, r.label), r.step ? h('span', { class: 'obj-step', title: `Appears on click ${r.step} when presenting` }, String(r.step)) : null),
+      ...(r.movable ? [flip('locked', r.locked ? 'lock' : 'unlock', r.locked ? 'Unlock' : 'Lock'), flip('hidden', 'view', r.hidden ? 'Show' : 'Hide')] : []));
+  }
+
+  private choose(r: LayerRow, add: boolean) {
+    const page = this.page(), now = this.chosen().map(a => a.id);
+    if (!page) return;
+    this.app.tools.useReadingTool();
+    this.app.viewer.choose(page.id, !add ? r.ids : r.ids.every(id => now.includes(id)) ? now.filter(id => !r.ids.includes(id)) : [...now, ...r.ids]);
+    this.app.onSelection();
+    this.draw();
+  }
+
+  private rename(r: LayerRow) {
+    const label = this.objects.querySelector(`[data-key="${CSS.escape(r.key)}"] .obj-name`), page = this.page();
+    if (r.group || !r.movable || !label || !page) return;
+    const name = page.annots.find(a => a.id === r.key)?.name;
+    const input = h('input', { class: 'bm-title obj-rename', value: name ?? '', placeholder: r.label, maxlength: 120, 'aria-label': 'Object name' });
+    let done = false;
+    const finish = (keep: boolean) => {
+      if (done) return;
+      done = true;
+      input.replaceWith(label);
+      if (keep) this.setDetails(r.ids, { name: input.value }, 'Rename object');
+      this.draw();
+    };
+    input.addEventListener('keydown', e => {
+      e.stopPropagation();
+      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      finish(e.key === 'Enter');
+      this.objects.querySelector<HTMLElement>(`[data-key="${CSS.escape(r.key)}"] .obj-name`)?.focus();
+    });
+    input.addEventListener('blur', () => finish(true));
+    label.replaceWith(input);
+    input.focus();
+    input.select();
+  }
+
+  private key(e: KeyboardEvent) {
+    const row = (e.target as Element).closest<HTMLElement>('[data-key]'), r = this.rows.find(x => x.key === row?.dataset.key);
+    if (!row || !r) return;
+    const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
+    if (e.key === 'F2') this.rename(r);
+    else if (dir && e.altKey) {
+      const beside = besideRow(this.rows, r.key, dir);
+      // Going behind the next row is the same as that row coming in front.
+      if (beside) { if (dir < 0) this.reorder(r.ids, beside.ids); else this.reorder(beside.ids, r.ids); }
+    } else if (dir) (dir < 0 ? row.previousElementSibling : row.nextElementSibling)?.querySelector<HTMLElement>('.obj-name')?.focus();
+    else return;
+    e.preventDefault();
+    e.stopPropagation();
+  }
+
+  /** Changes objects on this page as one undo step. work gives the objects as they are and as they should be. */
+  private edit(work: (annots: Annot[]) => { before: Annot; after: Annot }[], label: string) {
+    const s = this.app.session, page = this.page(), pairs = page ? work(page.annots) : [];
+    if (!s || !page || !pairs.length) return;
+    s.replaceMany(page, pairs, label);
+    this.app.onSelection();
+    this.draw();
+  }
+
+  private setDetails(ids: string[], details: Parameters<typeof changeDetails>[2], label: string) {
+    // What cannot be seen should not stay chosen, where a key could still move or delete it.
+    if (details.hidden && this.chosen().some(a => ids.includes(a.id))) this.app.viewer.select(null);
+    this.edit(annots => changeDetails(annots, ids, details), label);
+  }
+
+  /**
+   * Puts objects just in front of others, or behind everything when over is null. Those the engine still draws
+   * may have to be drawn here from now on, so how they look is read first.
+   */
+  private reorder = safe(async (ids: string[], over: string[] | null) => {
+    const s = this.app.session, page = this.page();
+    if (!s || !page || !ids.length || over?.length === 0) return;
+    const steps = () => movesTo(page.annots, ids, over).map(m => ({ move: m.move, annots: page.annots.filter(a => m.ids.includes(a.id)) }));
+    await readLooks(s, page, [...new Set(steps().flatMap(m => looksToRead(page, m.annots, m.move)))]);
+    if (!this.app.sessions.includes(s) || !s.pages.includes(page)) return;
+    for (const m of steps()) s.restack(page, m.annots, m.move, 'Reorder objects');
+    this.app.onSelection();
+    this.draw();
+  }, 'Changing the order');
+
+  // ---- How the chosen objects appear when presenting ----
+
+  private drawAnim() {
+    const chosen = this.chosen().filter(canStack);
+    clear(this.anim);
+    this.anim.hidden = !this.rows.length;
+    if (this.anim.hidden) return;
+    this.anim.append(h('div', { class: 'obj-anim-head' }, h('h4', { class: 'layer-title' }, 'When presenting'),
+      h('button', { class: 'btn small', title: 'Present from this page', onclick: safe(() => present(this.app), 'Presenting') }, icon('play', 12), 'Present')));
+    if (!chosen.length) { this.anim.append(h('p', { class: 'muted' }, 'Choose objects to make them appear step by step.')); return; }
+    const ids = chosen.map(a => a.id), anims = chosen.map(a => cleanAnim(a.anim)), first = anims.find(Boolean);
+    const set = (patch: Partial<Anim> | null) => this.edit(annots => animate(annots, ids, patch), patch ? 'Animate objects' : 'Remove the animation');
+    const mixed = new Set(anims.map(a => a?.effect)).size > 1;
+    const pick = <T extends string>(label: string, names: [T, string][], value: string, change: (v: T) => void) => {
+      const sel = h('select', { class: 'ib-select', 'data-anim': label, 'aria-label': label }, ...names.map(([v, t]) => h('option', { value: v, selected: v === value, disabled: v === 'mixed' }, t)));
+      sel.addEventListener('change', () => change(sel.value as T));
+      return h('label', null, h('span', null, label), sel);
+    };
+    const number = (label: string, value: number, max: number, step: number, title: string, change: (v: number) => void) => {
+      const box = h('input', { type: 'number', min: step === 1 ? 1 : 0, max, step, value, title, 'data-anim': label, 'aria-label': label });
+      box.addEventListener('change', () => { const v = +box.value; if (box.value && v >= +box.min && v <= max) change(v); box.blur(); });
+      box.addEventListener('blur', () => this.draw());
+      return h('label', null, h('span', null, label), box);
+    };
+    this.anim.append(pick('Effect', [...(mixed ? [['mixed', 'Mixed']] as ['mixed', string][] : []), ['none', 'None'], ...(Object.entries(EFFECTS) as [Effect, string][])], mixed ? 'mixed' : first?.effect ?? 'none',
+      v => { if (v !== 'mixed') set(v === 'none' ? null : { effect: v }); }));
+    if (!first) return;
+    this.anim.append(
+      pick('Starts', Object.entries(STARTS) as [StepStart, string][], first.start, v => set({ start: v })),
+      number('Click', first.step, MAX_STEP, 1, 'The click it appears on. Objects with the same number appear together', v => set({ step: Math.round(v) })),
+      number('Seconds', first.ms / 1000, MAX_MS / 1000, 0.1, 'How long the effect takes', v => set({ ms: v * 1000 })));
+  }
+
+  // ---- The PDF's own layers ----
+
+  /** Each filling of the list gets a number, so two at once never show every layer twice. */
+  private run = 0;
+
+  private async showLayers() {
+    const session = this.app.session, run = ++this.run;
+    clear(this.layers);
     if (!session) return;
-    let any = false;
     for (const src of session.sources.values()) {
       let config: any;
-      try { config = await (src.ocg ?? src.pdf.getOptionalContentConfig()); } catch { continue; }
+      try { config = await (src.ocg ?? src.pdf.getOptionalContentConfig()); } catch { /* Shown as having none. */ }
+      if (run !== this.run) return;
       const groups: [string, any][] = config?.getGroup ? [...config] : [];
+      if (groups.length && !this.layers.childElementCount) this.layers.append(h('h4', { class: 'layer-title' }, 'Layers in this PDF'));
       for (const [id, g] of groups) {
-        any = true;
         const box = h('input', { type: 'checkbox', checked: g.visible });
         box.addEventListener('change', () => {
           config.setVisibility(id, box.checked);
           src.ocg = Promise.resolve(config);
           this.app.redrawAllPages();
         });
-        this.body.append(h('label', { class: 'layer-row' }, box, g.name || 'Layer'));
+        this.layers.append(h('label', { class: 'layer-row' }, box, g.name || 'Layer'));
       }
     }
-    if (!any) this.body.append(h('p', { class: 'empty' }, 'This document has no layers.'));
   }
 }

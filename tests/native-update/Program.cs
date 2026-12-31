@@ -12,7 +12,7 @@ void Test(string name, Action run) { run(); passed++; Console.WriteLine("ok " + 
 string Payload(string name)
 {
     var path = Path.Combine(root, name); Directory.CreateDirectory(Path.Combine(path, "web"));
-    foreach (var file in new[] { "PDFy.exe", "Meletiq.ico", "WebView2Loader.dll", "web/index.html", "web/app.js" })
+    foreach (var file in new[] { UpdatePackage.ExecutableName, "Meletiq.ico", "WebView2Loader.dll", "web/index.html", "web/app.js" })
         File.WriteAllText(Path.Combine(path, file), "new " + file);
     var files = Directory.GetFiles(path, "*", SearchOption.AllDirectories).ToDictionary(
         file => Path.GetRelativePath(path, file).Replace('\\', '/'), file => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(file))));
@@ -55,7 +55,8 @@ try
         var target = Path.Combine(root, "installed"); Directory.CreateDirectory(target);
         File.WriteAllText(Path.Combine(target, "PDFy.exe"), "old exe"); File.WriteAllText(Path.Combine(target, "notes.pdf"), "owner document");
         UpdatePackage.Install(Payload("install"), target);
-        Check(File.ReadAllText(Path.Combine(target, "PDFy.exe")) == "new PDFy.exe", "New exe not installed");
+        Check(File.ReadAllText(Path.Combine(target, UpdatePackage.ExecutableName)) == "new " + UpdatePackage.ExecutableName, "Renamed exe not installed");
+        Check(!File.Exists(Path.Combine(target, UpdatePackage.LegacyExecutableName)), "Legacy exe still active");
         Check(File.ReadAllText(Path.Combine(target, ".previous-release/PDFy.exe")) == "old exe", "Backup missing");
         Check(File.ReadAllText(Path.Combine(target, "notes.pdf")) == "owner document", "Document changed");
     });
@@ -66,6 +67,7 @@ try
         try { UpdatePackage.Install(Payload("rollback"), target); throw new Exception("Locked file was unexpectedly replaced"); }
         catch (IOException) { }
         Check(File.ReadAllText(Path.Combine(target, "PDFy.exe")) == "old exe", "Previous exe was not restored");
+        Check(!File.Exists(Path.Combine(target, UpdatePackage.ExecutableName)), "Partial renamed exe remained");
         Check(!File.Exists(Path.Combine(target, "web/app.js")), "Partial new release remained");
     });
     Console.WriteLine($"Passed {passed} native update checks.");

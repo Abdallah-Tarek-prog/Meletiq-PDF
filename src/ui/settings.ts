@@ -1,6 +1,7 @@
 // The Settings window. Each section changes something you can see straight away, and says plainly
 // what it affects. Nothing here changes another section behind your back.
 
+import { readAloudSettings } from './speechbar';
 import { getSettings, saveSettings, DEFAULT_PEN, type PenSettings } from '../core/settings';
 import { CLOSED_DAYS, clearClosed } from '../features/library';
 import { updateControls } from '../features/updates';
@@ -13,16 +14,20 @@ import type { App } from '../app';
 import { colourButton } from './colorpicker';
 import { confirmDialog, formDialog, openDialog } from './dialogs';
 import { clear, h, icon, safe, toast } from './dom';
+import { tellGraphics } from './graphics';
 import {
   allUiThemes, applyUiTheme, contrast, currentUiTheme, deleteCustomUiTheme, deriveVars, saveCustomUiTheme, UI_THEMES, type CustomBase, type UiTheme,
 } from './themes';
+import { BAR_PLACES, barPlace, type BarPlace } from './selectionbar';
+import { toolbarSettings } from './toolbarEditor';
 
-export type SettingsSection = 'appearance' | 'pen' | 'pages' | 'study' | 'typing' | 'setups' | 'general';
+export type SettingsSection = 'appearance' | 'toolbars' | 'pen' | 'pages' | 'study' | 'typing' | 'setups' | 'general';
 
 const SECTIONS: { id: SettingsSection; icon: string; name: string }[] = [
   { id: 'appearance', icon: 'palette', name: 'Appearance' },
+  { id: 'toolbars', icon: 'star', name: 'Toolbars and favourites' },
   { id: 'pen', icon: 'tablet', name: 'Pen and tablet' },
-  { id: 'pages', icon: 'grid', name: 'Pages and moving around' },
+  { id: 'pages', icon: 'grid', name: 'Pages, scrolling and saving' },
   { id: 'study', icon: 'book', name: 'Study tools' },
   { id: 'typing', icon: 'text', name: 'Typing and auto-correct' },
   { id: 'setups', icon: 'sparkle', name: 'Quick setups' },
@@ -30,7 +35,7 @@ const SECTIONS: { id: SettingsSection; icon: string; name: string }[] = [
 ];
 
 /** A row with a label, a short explanation and its control. */
-function setting(label: string, about: string, control: HTMLElement) {
+function setting(label: string, about: string | HTMLElement, control: HTMLElement) {
   return h('div', { class: 'st-row' }, h('div', { class: 'st-text' }, h('div', { class: 'st-label' }, label), about ? h('div', { class: 'st-about' }, about) : null), h('div', { class: 'st-control' }, control));
 }
 
@@ -77,7 +82,7 @@ export async function openSettings(app: App, start: SettingsSection = 'appearanc
     clear(nav);
     for (const s of SECTIONS) nav.append(h('button', { class: `st-nav-item${s.id === section ? ' on' : ''}`, onclick: () => { section = s.id; draw(); } }, icon(s.icon, 17), h('span', null, s.name)));
     clear(main);
-    const body = section === 'appearance' ? appearance(app, draw) : section === 'pen' ? penAndTablet(app, draw) : section === 'pages' ? pages(app)
+    const body = section === 'appearance' ? appearance(app, draw) : section === 'toolbars' ? toolbars(app) : section === 'pen' ? penAndTablet(app, draw) : section === 'pages' ? pages(app)
       : section === 'study' ? study(app) : section === 'typing' ? typing(draw) : section === 'setups' ? setups(app, draw) : general(app);
     main.append(h('h2', { class: 'st-h' }, SECTIONS.find(s => s.id === section)!.name), body);
     main.scrollTop = 0;
@@ -168,6 +173,18 @@ async function themeEditor(app: App, editing?: UiTheme) {
   toast(`“${name.value.trim() || 'My theme'}” is in use.`, 'ok');
 }
 
+// ---- Toolbars and favourites ----
+
+function toolbars(app: App): HTMLElement {
+  const place = barPlace(getSettings().styleBar), about = Object.values(BAR_PLACES).map(p => `${p.name}: ${p.about[0].toLowerCase()}${p.about.slice(1)}.`).join(' ');
+  const page = toolbarSettings(app);
+  page.prepend(setting('Formatting bar', `The colours, thickness, angle and other choices for what you select or draw with. ${about}`,
+    choice(place, (Object.keys(BAR_PLACES) as BarPlace[]).map(p => [p, BAR_PLACES[p].name] as [BarPlace, string]), v => saveSettings({ styleBar: v }), 'Formatting bar')),
+  setting('Live preview', 'What you selected changes on the page while you drag a slider or type a number in the formatting bar. Off, it changes when you let go or press Enter. Either way it is one Undo step.',
+    toggle(getSettings().livePreview, v => saveSettings({ livePreview: v }), 'Live preview')));
+  return page;
+}
+
 // ---- Pen and tablet ----
 
 function penAndTablet(app: App, redraw: () => void): HTMLElement {
@@ -189,13 +206,14 @@ function penAndTablet(app: App, redraw: () => void): HTMLElement {
     h('h3', { class: 'st-sub' }, 'Pen and mouse'),
     setting('What can draw', 'With "Only the pen", the mouse and fingers move the page while a drawing tool is chosen, so you never draw by accident.',
       choice(pen.drawWith, [['any', 'Pen, mouse and fingers'], ['pen', 'Only the pen']], v => set({ drawWith: v }), 'What can draw')),
-    setting('Pen side button, while held', 'Hold the button on the side of the pen and touch the page.',
+    setting('Pen side button, while held', 'Assign Right Click to the pen button in your tablet driver, then hold it and touch the page.',
       choice(pen.sideButton, [['eraser', 'Erase'], ['select', 'Select by dragging a box'], ['pan', 'Move the page'], ['menu', 'Right-click menu (Windows default)']], v => set({ sideButton: v }), 'Pen side button')),
     setting('Back of the pen erases', 'Turn the pen over to erase, as with a pencil, if your pen has an eraser end.', toggle(pen.tailErases, v => set({ tailErases: v }), 'Back of the pen erases')),
     setting('Write straight away in Read', 'Touching a page with the pen starts writing in Ink, even without choosing a tool. The mouse still selects text.', toggle(pen.autoInk, v => set({ autoInk: v }), 'Write straight away')),
     setting('Smoothing', 'How much shaky lines are evened out. Off keeps every detail. Hold Shift while writing for a straight line.',
       choice(pen.smoothing, [['off', 'Off'], ['light', 'Light'], ['strong', 'Strong']], v => set({ smoothing: v }), 'Smoothing')),
     h('h3', { class: 'st-sub' }, 'Try it here'),
+    h('p', { class: 'st-lead' }, 'For tablets such as the XPPen Deco mini7, enable Windows Ink in the tablet driver. The pad shows how Windows reports your pen, its buttons and pressure.'),
     pad,
     h('div', { class: 'row-gap' }, h('button', { class: 'btn small', onclick: () => { saveSettings({ pen: DEFAULT_PEN }); app.tools.syncCursor(); redraw(); toast('Pen settings are back to how they started.', 'ok'); } }, 'Reset pen settings')));
 }
@@ -206,36 +224,53 @@ function penTestPad(app: App): HTMLElement {
   const info = h('div', { class: 'st-pad-info' }, 'Draw here with your pen.');
   const ctx = canvas.getContext('2d')!;
   let last: { x: number; y: number } | null = null;
+  let pointerId: number | null = null;
   canvas.addEventListener('pointerdown', e => {
-    canvas.setPointerCapture(e.pointerId);
-    const r = canvas.getBoundingClientRect();
-    last = { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) };
+    if (pointerId !== null) return;
+    pointerId = e.pointerId;
+    if (e.isTrusted) canvas.setPointerCapture(e.pointerId);
+    last = e.buttons & 1 ? point(e) : null;
     report(e);
   });
   canvas.addEventListener('pointermove', e => {
     report(e);
-    if (!last || !(e.buttons & 1)) return;
-    const r = canvas.getBoundingClientRect();
-    const p = { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) };
+    if (pointerId !== e.pointerId) return;
+    if (!(e.buttons & 1)) { last = null; return; }
+    const p = point(e);
+    if (!last) { last = p; return; }
     const st = app.tools.style('pen');
     ctx.strokeStyle = st.color;
+    ctx.globalAlpha = st.opacity;
     ctx.lineCap = 'round';
     ctx.lineWidth = Math.max(1, st.width * 1.5);
     ctx.beginPath(); ctx.moveTo(last.x, last.y); ctx.lineTo(p.x, p.y); ctx.stroke();
     last = p;
   });
-  canvas.addEventListener('pointerup', () => { last = null; });
+  const end = (e: PointerEvent) => {
+    if (e.pointerId !== pointerId) return;
+    last = null;
+    pointerId = null;
+    report(e);
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+  canvas.addEventListener('lostpointercapture', end);
+  function point(e: PointerEvent) {
+    const r = canvas.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * canvas.width / r.width, y: (e.clientY - r.top) * canvas.height / r.height };
+  }
   function report(e: PointerEvent) {
     const what = e.pointerType === 'pen' ? 'a pen' : e.pointerType === 'touch' ? 'a finger' : 'a mouse';
     const tail = e.pointerType === 'pen' && (e.buttons & 32) ? ', eraser end' : e.pointerType === 'pen' && (e.buttons & 2) ? ', side button held' : '';
-    info.textContent = `Windows reports ${what}${tail}${e.pointerType === 'pen' ? `, pressure ${Math.round(e.pressure * 100)}%` : ''}.`
-      + (e.pointerType === 'mouse' ? ' If this is your tablet pen, its driver has Windows Ink turned off. Turn it on in the tablet’s own settings for pressure and the pen buttons, or keep "Pen, mouse and fingers" above.' : '');
+    const message = `Windows reports ${what}${tail}${e.pointerType === 'pen' ? `, pressure ${Math.round(e.pressure * 100)}%` : ''}.`
+      + (e.pointerType === 'mouse' ? ' If you are using a tablet pen, check Windows Ink in the tablet driver. Mouse-mode pens can draw with "Pen, mouse and fingers".' : '');
+    if (info.textContent !== message) info.textContent = message;
   }
   return h('div', { class: 'st-pad-box' }, canvas, info,
     h('button', { class: 'btn small', onclick: () => ctx.clearRect(0, 0, canvas.width, canvas.height) }, 'Clear'));
 }
 
-// ---- Pages and moving around ----
+// ---- Pages, scrolling and saving ----
 
 function pages(app: App): HTMLElement {
   const s = getSettings();
@@ -246,15 +281,29 @@ function pages(app: App): HTMLElement {
       toggle(s.wheelZooms, v => saveSettings({ wheelZooms: v }), 'Mouse wheel zooms')),
     setting('Reopen last session', 'Reopens file tabs in their previous order after a restart or crash. Files that cannot be reopened are skipped with a short notice.', toggle(s.reopenSession, v => saveSettings({ reopenSession: v }), 'Reopen last session')),
     setting('Page and zoom controls', 'Hidden keeps the whole window for the page; Ctrl+G shows or hides them. Floating puts them in the bottom corners. Bottom bar puts them in a strip under the page.', choice(s.pageControls, [['hidden', 'Hidden'], ['floating', 'Floating'], ['bar', 'Bottom bar']], v => saveSettings({ pageControls: v }), 'Page and zoom controls')),
-    setting('Smoother zoom (uses more memory)', 'Scales the pages immediately during a gesture and keeps neighbouring pages ready. Sharp detail follows when you pause.', toggle(s.smootherZoom, v => saveSettings({ smootherZoom: v }), 'Smoother zoom (uses more memory)')),
     setting('Reopen at the page I left', 'Documents open again where you stopped reading.', toggle(s.reopenAtLastPage, v => saveSettings({ reopenAtLastPage: v }), 'Reopen at the page I left')),
-    setting('Scripts and actions in PDFs', 'Some PDFs run small programs: a button that plays a video, a message when a page opens, or a form that adds up totals. "Only PDFs made on this PC" runs them in files this app saved here, or that you allowed; others ask first. Off saves memory: the script engine is never loaded. Buttons that only go to a page or open a link always work.',
-      choice(s.pdfScripts, [['own', 'Only PDFs made on this PC'], ['all', 'All PDFs'], ['off', 'Off']], v => saveSettings({ pdfScripts: v }), 'Scripts and actions in PDFs')),
+    setting('Scripts and actions in PDFs', 'Some PDFs run small programs: a button that plays a video, a message when a page opens, or a form that adds up totals. "All PDFs" runs them in any file, wherever it came from. They cannot read your files, but they can show messages, open web pages and change form fields. "Only PDFs made on this PC" runs them in files this app saved here, or that you allowed; others ask first. Off saves memory: the script engine is never loaded. Buttons that only go to a page or open a link always work.',
+      choice(s.pdfScripts, [['all', 'All PDFs'], ['own', 'Only PDFs made on this PC'], ['off', 'Off']], v => saveSettings({ pdfScripts: v }), 'Scripts and actions in PDFs')),
+    setting('Ask before a PDF opens a web page', 'A script in a PDF can open a web page by itself, and the address can carry what you typed into a form. Off, it opens straight away. On, you see the address first and choose. Links and buttons you press yourself, and PDFs made on this PC, never ask.',
+      toggle(s.askWebPages, v => saveSettings({ askWebPages: v }), 'Ask before a PDF opens a web page')),
+    h('h3', { class: 'st-sub' }, 'Scrolling and speed'),
+    setting('Sharp, fast pages', 'Lines each page up with the pixels of your screen. Pages look sharper and scroll more smoothly.', toggle(s.sharpScroll, v => saveSettings({ sharpScroll: v }), 'Sharp, fast pages')),
+    setting('Fast night and sepia', 'Paints the night or sepia look once for each page, so those modes scroll about as fast as normal pages. Uses about 10 MB more for each page on screen.', toggle(s.fastColours, v => saveSettings({ fastColours: v }), 'Fast night and sepia')),
+    setting('Use the graphics card', 'Keeps scrolling at your screen’s full speed, 165 frames a second on a 165 Hz screen, but can use about 800 MB more memory. Takes effect the next time Meletiq PDF starts.', toggle(s.graphicsCard, v => {
+      saveSettings({ graphicsCard: v });
+      tellGraphics();
+      toast(`The graphics card will be ${v ? 'used' : 'off'} the next time Meletiq PDF starts.`, 'ok');
+    }, 'Use the graphics card')),
+    setting('Smoother zoom (uses more memory)', 'Scales the pages immediately during a gesture and redraws them when you pause.', toggle(s.smootherZoom, v => saveSettings({ smootherZoom: v }), 'Smoother zoom (uses more memory)')),
+    setting('Use less memory for page rendering', 'Uses smaller page images and skips the extra detail layer. Pages look softer at high zoom.', toggle(s.lowMemoryRendering, v => saveSettings({ lowMemoryRendering: v }), 'Use less memory for page rendering')),
+    h('h3', { class: 'st-sub' }, 'Saving'),
+    setting('Save as pictures when nothing else works', h('span', null, h('strong', { class: 'st-warn' }, 'Not recommended. '), 'Files grow many times bigger, and the real text, links and contents list are lost. If a file cannot be saved, Meletiq PDF shows why and offers Save as. With this on, a separate file made of page pictures is offered too, only when no real copy can be made. It never replaces your file.'),
+      toggle(s.pictureSave, v => saveSettings({ pictureSave: v }), 'Save as pictures when nothing else works (not recommended)')),
     h('div', { class: 'st-tips' },
       h('h3', { class: 'st-sub' }, 'Ways to move around'),
       h('ul', null,
         h('li', null, 'Hold the mouse wheel down and move the pointer to scroll; let go to stop. Or click the wheel once, move to scroll, and click again to stop. Hold Space and drag to pan.'),
-        h('li', null, 'Keyboard: arrows scroll, Left and Right turn the page when it fits the window, Space scrolls a screen (Shift+Space goes back), Ctrl+G goes to a page number, and Alt+Left returns to where you were before a jump.'),
+        h('li', null, 'Keyboard: arrows scroll, Left and Right turn the page when it fits the window, Space scrolls a screen (Shift+Space goes back), Ctrl+G goes to a page number, and Alt+Left and Alt+Right go back and forward through the pages you stayed on for 5 seconds or more.'),
         h('li', null, 'Pinch on the touchpad, or hold Ctrl and turn the wheel, to zoom right where the pointer is.'),
         h('li', null, 'On a touch screen, one finger moves the page and two fingers pinch to zoom.'),
         h('li', null, 'Two fingers on the touchpad scroll up, down and sideways.'))));
@@ -273,7 +322,8 @@ function study(app: App): HTMLElement {
     setting('Language in pictures', 'Used by Read picture and OCR.', choice(s.ocrLang, OCR_LANGUAGES.map(l => [l.value, l.label] as [string, string]), v => saveSettings({ ocrLang: v }), 'Language in pictures')),
     setting('Look of new Markdown notes', '', h('div', { class: 'row-gap' },
       choice(s.mdTheme, allThemes().map(t => [t.id, t.name] as [string, string]), v => saveSettings({ mdTheme: v }), 'Note look'),
-      h('button', { class: 'btn small', onclick: safe(() => app.study.themesDialog(getSettings().mdTheme), 'Themes') }, 'Edit note themes…'))));
+      h('button', { class: 'btn small', onclick: safe(() => app.study.themesDialog(getSettings().mdTheme), 'Themes') }, 'Edit note themes…'))),
+    readAloudSettings(setting));
 }
 
 // ---- Typing ----
@@ -337,6 +387,8 @@ function general(app: App): HTMLElement {
     updateControls(),
     setting('Recently closed documents', `Kept for ${CLOSED_DAYS} days on the Home screen, then forgotten. Only a link to each file is kept, never a copy.`,
       h('button', { class: 'btn small', onclick: safe(async () => { await clearClosed(); toast('The recently closed list is empty.', 'ok'); }) }, 'Clear the list')),
+    window.chrome?.webview ? setting('Error log', 'Every error, failed save and crash is written to a file beside the installed program, with the memory in use and what was pressed just before. It stays on this PC, and holds no document names or text.',
+      h('button', { class: 'btn small', onclick: () => window.chrome?.webview?.postMessage({ type: 'open-log' }) }, 'Open the log folder')) : null,
     h('h3', { class: 'st-sub' }, 'Help'),
     setting('Feature guide', 'A short illustrated tour of what Meletiq PDF does that other PDF apps do not. It also opens by itself after each update.',
       h('button', { class: 'btn small', onclick: () => app.showGuide() }, 'Show the guide')),

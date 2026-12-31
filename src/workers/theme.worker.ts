@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { reportFrom } from './report';
 import { analyze, convertPixels, type Analysis, type Palette } from '../theme/engine';
 
 // Pixels live only in this worker for the length of one job. The main thread holds compressed
@@ -22,6 +23,7 @@ export interface ThemeResult {
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
+reportFrom(scope);
 scope.onmessage = async (e: MessageEvent<ThemeJob>) => {
   const job = e.data;
   try {

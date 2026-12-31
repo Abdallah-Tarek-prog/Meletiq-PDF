@@ -568,7 +568,7 @@ await test('Read aloud stops while waiting for page text, while talking, on Esca
     ok(spoken.length === 1, `${spoken.length} readings talked`);
     ok(!bar.hidden && app.cmd.readAloud.on(), 'Read aloud shows as on');
     const spokenFirst = current;
-    bar.querySelector('button').click();
+    bar.querySelector('[data-act=stop]').click();
     ok(await settles(Promise.all([a, b])), 'Stop while talking leaves the reading unfinished');
     ok(bar.hidden && !current, 'Stop on the bar stops the voice');
     ok(!spokenFirst.onend && !spokenFirst.onerror, 'the stopped sentence still has its handlers');

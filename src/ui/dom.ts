@@ -62,32 +62,66 @@ export function safe<A extends unknown[]>(fn: (...a: A) => unknown, what = 'That
 }
 
 export function reportError(what: string, err: unknown) {
-  console.error(what, err);
   logError(what, err);
-  toast(`${what} failed: ${(err as Error)?.message ?? err}`, 'error');
+  // Said once in the log, not again for the console and the message.
+  quiet = true;
+  try {
+    console.error(what, err);
+    toast(`${what} failed: ${(err as Error)?.message ?? err}`, 'error');
+  } finally { quiet = false; }
 }
 
-// Errors go to the Windows app's crash log (pdfy.log). At most 20 a minute, repeats counted not
-// re-sent, and nothing is kept here but the last message and two counters.
-let logWindowStart = 0, logCount = 0, lastLogged = '', repeats = 0;
+// Every error goes to the Windows app's error log, a file beside the program (host/CrashLog.cs). The first time an
+// error happens it is written in full, with what was pressed just before. A repeat is counted, and written again at
+// the 10th, 100th and 1,000th time, so one fault in a loop cannot push everything else out of the file.
+const seenErrors = new Map<string, number>();
+const MAX_SEEN = 1000;
+const steps: string[] = [];
+let logMinute = 0, logCount = 0, unwritten = 0, quiet = false;
+
+const send = (text: string) => { try { window.chrome?.webview?.postMessage({ type: 'log', text: text.slice(0, 3000) }); } catch { /* Logging must never fail. */ } };
+
+/** Something the user just did, such as "Save". Only the names of commands, never a file's name or its words. */
+export function logStep(name: string) { steps.push(name); if (steps.length > 8) steps.shift(); }
+
+/** A line worth having in the log that is not an error, such as how long a save took. */
+export const logNote = (text: string) => send(text);
+
 export function logError(what: string, err: unknown) {
-  const view = (window as { chrome?: { webview?: { postMessage(m: unknown): void } } }).chrome?.webview;
-  if (!view) return;
+  if (quiet || !window.chrome?.webview) return;
   const e = err as Error | undefined;
   const text = `${what}: ${e?.name ?? 'Error'}: ${e?.message ?? String(err)}`;
-  if (text === lastLogged) { repeats++; return; }
+  const times = (seenErrors.get(text) ?? 0) + 1;
+  if (seenErrors.size >= MAX_SEEN && times === 1) seenErrors.clear();
+  seenErrors.set(text, times);
+  if (times > 1 && times !== 10 && times !== 100 && times % 1000) return;
   const now = Date.now();
-  if (now - logWindowStart > 60_000) { logWindowStart = now; logCount = 0; }
-  if (++logCount > 20) return;
-  const stack = (e?.stack ?? '').split('\n').slice(1, 6).map(l => l.trim()).join(' ← ');
-  const before = repeats ? ` (previous error repeated ${repeats} more times)` : '';
-  lastLogged = text; repeats = 0;
-  try { view.postMessage({ type: 'log', text: (text + (stack ? ` @ ${stack}` : '') + before).slice(0, 3000) }); } catch { /* Logging must never fail. */ }
+  if (now - logMinute > 60_000) {
+    if (unwritten) send(`${unwritten} more errors of other kinds in that minute were not written.`);
+    logMinute = now; logCount = unwritten = 0;
+  }
+  if (++logCount > 60) { unwritten++; return; }
+  if (times > 1) { send(`${text} (now ${times} times)`); return; }
+  const stack = (e?.stack ?? '').split('\n').slice(1, 8).map(l => l.trim()).join(' ← '), cause = (e as { cause?: unknown } | undefined)?.cause;
+  send(text + (cause ? `; caused by ${String((cause as Error)?.message ?? cause)}` : '') + (stack ? ` @ ${stack}` : '') + (steps.length ? ` | Just before: ${steps.join(', ')}` : ''));
+}
+
+/** Errors and warnings that some code only wrote to the browser's console are logged too. */
+export function logConsole() {
+  const words = (args: unknown[]) => args.map(a => (a instanceof Error ? `${a.name}: ${a.message}` : typeof a === 'object' ? '' : String(a))).filter(Boolean).join(' ').slice(0, 600);
+  for (const level of ['error', 'warn'] as const) {
+    const own = console[level].bind(console);
+    console[level] = (...args: unknown[]) => {
+      own(...args);
+      logError(level === 'error' ? 'Error' : 'Warning', Object.assign(new Error(words(args)), { name: 'Console', stack: (args.find(a => a instanceof Error) as Error | undefined)?.stack ?? '' }));
+    };
+  }
 }
 
 let toastHost: HTMLElement | null = null;
 
 export function toast(message: string, kind: 'info' | 'error' | 'ok' = 'info', ms = kind === 'error' ? 7000 : 3200) {
+  if (kind === 'error') logError('Shown to the user', new Error(message));
   if (!toastHost) { toastHost = h('div', { class: 'toasts', 'aria-live': 'polite' }); document.body.append(toastHost); }
   const t = h('div', { class: `toast ${kind}` }, message);
   toastHost.append(t);

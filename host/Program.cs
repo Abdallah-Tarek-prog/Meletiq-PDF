@@ -12,6 +12,9 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
+        // First of all, so an error in any of the other ways this program runs is logged too.
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log($"Fatal: {e.ExceptionObject} | {CrashLog.SystemMemory()}");
+        TaskScheduler.UnobservedTaskException += (_, e) => { Log("Task: " + e.Exception); e.SetObserved(); };
         if (InstallerHooks.TryHandle(args)) return;
         args = args.Where(a => a != "--veloapp-firstrun").ToArray();
         if (args.FirstOrDefault() == "--mcp") { AgentMcp.Run(DataDir); return; }
@@ -21,8 +24,6 @@ internal static class Program
         // The last line of defence. A message box is better than a window that just vanishes.
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
         Application.ThreadException += (_, e) => Log("UI thread: " + e.Exception);
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Log("Fatal: " + e.ExceptionObject);
-        TaskScheduler.UnobservedTaskException += (_, e) => { Log("Task: " + e.Exception); e.SetObserved(); };
 
         // PDFy already open: give it the files, so they appear as tabs in that one window.
         if (!SingleInstance.TryBecomePrimary(args)) return;
@@ -90,6 +91,7 @@ internal sealed partial class MainForm : Form
         Shown += async (_, _) =>
         {
             StartAgents();
+            CrashLog.WatchWindow(this);
             SingleInstance.Listen(paths => BeginInvoke(() => OpenFromOtherLaunch(paths)));
             await StartAsync();
         };
@@ -131,6 +133,9 @@ internal sealed partial class MainForm : Form
 
     private static string WebRoot => Path.Combine(AppContext.BaseDirectory, "web");
 
+    /// <summary>There while "Use the graphics card" is on in Settings. Read before the engine starts.</summary>
+    private static string GraphicsFile => Path.Combine(Program.DataDir, "graphics-card.on");
+
     private async Task StartAsync()
     {
         try
@@ -141,8 +146,9 @@ internal sealed partial class MainForm : Form
                 return;
             }
             // Measured on a 144 MB file: no GPU saves about 40% of memory and returns it after closing,
-            // while scrolling stays above 60 frames a second, even zoomed to 300%.
-            var args = "--disable-gpu --disable-software-rasterizer --disable-features=msSmartScreenProtection --disable-background-networking";
+            // while scrolling stays above 60 frames a second, even zoomed to 300%. The owner can choose the card in Settings.
+            var args = "--disable-features=msSmartScreenProtection --disable-background-networking";
+            if (!File.Exists(GraphicsFile)) args += " --disable-gpu --disable-software-rasterizer";
             var port = Environment.GetEnvironmentVariable("PDFY_DEBUG_PORT");
             if (!string.IsNullOrEmpty(port)) args += $" --remote-debugging-port={port}";
             _env ??= await CoreWebView2Environment.CreateAsync(null, Path.Combine(Program.DataDir, "engine"), new CoreWebView2EnvironmentOptions(args));
@@ -333,6 +339,7 @@ internal sealed partial class MainForm : Form
         {
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var type = doc.RootElement.TryGetProperty("type", out var t) ? t.GetString() : null;
+            if (VoiceMessage(e, type, doc.RootElement)) return;
             switch (type)
             {
                 case "agent-settings":
@@ -369,6 +376,12 @@ internal sealed partial class MainForm : Form
                 case "win-color":
                     SetWindowColor(doc.RootElement.GetProperty("color").GetString());
                     break;
+                case "graphics":
+                    if (!e.Source.StartsWith($"https://{Host}/", StringComparison.OrdinalIgnoreCase)) break;
+                    var on = doc.RootElement.GetProperty("on").GetBoolean();
+                    if (on && !File.Exists(GraphicsFile)) File.WriteAllText(GraphicsFile, "");
+                    else if (!on && File.Exists(GraphicsFile)) File.Delete(GraphicsFile);
+                    break;
                 case "close-ok":
                     _closeApproved = true;
                     Close();
@@ -396,6 +409,11 @@ internal sealed partial class MainForm : Form
                     if (e.Source.StartsWith($"https://{Host}/", StringComparison.OrdinalIgnoreCase) &&
                         doc.RootElement.TryGetProperty("text", out var lt) && lt.GetString() is { Length: > 0 } text)
                         Program.Log("Page: " + CrashLog.Trim(text.ReplaceLineEndings(" | "), 3000));
+                    break;
+                case "open-log":
+                    if (!e.Source.StartsWith($"https://{Host}/", StringComparison.OrdinalIgnoreCase)) break;
+                    Directory.CreateDirectory(CrashLog.LogDir);
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(CrashLog.LogDir) { UseShellExecute = true })?.Dispose();
                     break;
                 case "reference":
                     _ = OpenReferenceAsync(

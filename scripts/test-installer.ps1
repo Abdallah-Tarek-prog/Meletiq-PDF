@@ -11,15 +11,15 @@ if (!$SetupPath) { $SetupPath = Join-Path $release 'Meletiq-PDF-Setup.exe' }
 $SetupPath = (Resolve-Path -LiteralPath $SetupPath).Path
 $installRoot = Join-Path $env:LOCALAPPDATA 'MeletiqPDF'
 $current = Join-Path $installRoot 'current'
-$exe = Join-Path $current 'PDFy.exe'
+$exe = Join-Path $current 'Meletiq PDF.exe'
 $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Meletiq PDF.lnk'
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\MeletiqPDF'
 $document = 'HKCU:\Software\Classes\PDFy.Document'
-$application = 'HKCU:\Software\Classes\Applications\PDFy.exe'
+$application = 'HKCU:\Software\Classes\Applications\Meletiq PDF.exe'
 $progids = 'HKCU:\Software\Classes\.pdf\OpenWithProgids'
 $capabilities = 'HKCU:\Software\PDFy\Capabilities'
 $registered = 'HKCU:\Software\RegisteredApplications'
-$appPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\PDFy.exe'
+$appPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\App Paths\Meletiq PDF.exe'
 $openWith = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf\OpenWithList'
 $work = Join-Path $repoRoot ('tests\output\installer-test-' + [guid]::NewGuid().ToString('N'))
 
@@ -64,7 +64,7 @@ function Check-Registration([string]$owner) {
     Check ((Read-Value $registered 'Meletiq PDF') -ceq 'Software\PDFy\Capabilities') 'Meletiq PDF is a registered application'
     Check ((Read-Value $appPath) -ceq $owner) 'App Paths points to the installed exe'
     $list = Get-Item -LiteralPath $openWith
-    Check (@($list.GetValueNames() | Where-Object { $_ -cmatch '^[a-z]$' -and $list.GetValue($_) -ieq 'PDFy.exe' }).Count -eq 1) 'Explorer Open with includes the application once'
+    Check (@($list.GetValueNames() | Where-Object { $_ -cmatch '^[a-z]$' -and $list.GetValue($_) -ieq 'Meletiq PDF.exe' }).Count -eq 1) 'Explorer Open with includes the application once'
 }
 
 # Refuse to overwrite any pre-existing Meletiq installation or developer registration even in CI.
@@ -151,7 +151,7 @@ Console.WriteLine("ok previous release remains valid after repeated own updates"
     if ($LASTEXITCODE) { throw 'Updater compatibility test failed' }
 
     # A second copy may own the shared names by the time this copy is uninstalled.
-    $developerExe = Join-Path $work 'developer\PDFy.exe'
+    $developerExe = Join-Path $work 'developer\Meletiq PDF.exe'
     $developerCommand = '"' + $developerExe + '" "%1"'
     Set-ItemProperty -LiteralPath "$document\shell\open\command" -Name '(default)' -Value $developerCommand
     Set-ItemProperty -LiteralPath "$application\shell\open\command" -Name '(default)' -Value $developerCommand
@@ -179,7 +179,7 @@ Console.WriteLine("ok previous release remains valid after repeated own updates"
     }
     Check ($null -eq (Read-Value $progids 'PDFy.Document') -and $null -eq (Read-Value $registered 'Meletiq PDF')) 'silent uninstall removes shared registration references'
     $list = Get-Item -LiteralPath $openWith
-    Check (@($list.GetValueNames() | Where-Object { $_ -cmatch '^[a-z]$' -and $list.GetValue($_) -ieq 'PDFy.exe' }).Count -eq 0) 'silent uninstall removes Explorer Open with entry'
+    Check (@($list.GetValueNames() | Where-Object { $_ -cmatch '^[a-z]$' -and $list.GetValue($_) -ieq 'Meletiq PDF.exe' }).Count -eq 0) 'silent uninstall removes Explorer Open with entry'
     Check (!(Test-Path -LiteralPath (Join-Path $current '.previous-release')) -and !(Test-Path -LiteralPath (Join-Path $current '.previous-release-ci'))) 'silent uninstall removes own updater backups'
     Check ((Get-Content -LiteralPath $marker -Raw) -ceq 'keep this user data') 'silent uninstall preserves the user data folder and marker'
     Check ((Pdf-Default) -ceq $defaultBefore) 'uninstall preserves the PDF default application'

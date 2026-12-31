@@ -9,5 +9,5 @@ try {
     $connectorWeb = Join-Path $PWD 'host/bin/Release/net10.0-windows/web'
     New-Item -ItemType Directory -Force -Path $connectorWeb | Out-Null
     Copy-Item -Path 'dist/*' -Destination $connectorWeb -Recurse -Force
-    Write-Output "Connector preview: $(Join-Path $PWD 'host/bin/Release/net10.0-windows/PDFy.exe')"
+    Write-Output "Connector preview: $(Join-Path $PWD 'host/bin/Release/net10.0-windows/Meletiq PDF.exe')"
 } finally { Pop-Location }

@@ -2,12 +2,14 @@
 
 import { annotBounds } from '../core/geometry';
 import { toScreen, type Annot, type PageRef, type ThemeMode } from '../core/model';
+import { getSettings } from '../core/settings';
 import { applyTheme, ensureAnalysis, rotateImageAnnot, type ThemeChoice } from '../features/images';
 import { customStyle, saveCustomStyle, THEME_STYLES } from '../theme/presets';
 import { formDialog } from './dialogs';
 import type { Viewer } from '../view/viewer';
 import { blobUrl } from '../view/overlay';
 import { h, icon, reportError, toast } from './dom';
+import { section } from './selectionbar';
 
 const MODES: { id: ThemeMode; label: string; title: string }[] = [
   { id: 'original', label: 'Original', title: 'Show the image as it was pasted' },
@@ -26,6 +28,9 @@ export function pasteMode(): 'off' | 'match' | 'light' | 'dark' {
 
 export class ImageBar {
   readonly el: HTMLElement;
+  /** Its controls. They are in the style bar instead, unless that one floats over the page too. */
+  readonly parts: HTMLElement[];
+  private turn = h('span', { class: 'ib-turn' });
   private info: HTMLElement;
   private modeBtns = new Map<ThemeMode, HTMLButtonElement>();
   private styleSel: HTMLSelectElement;
@@ -35,9 +40,9 @@ export class ImageBar {
 
   private autoSel: HTMLSelectElement;
 
-  constructor(private viewer: Viewer, onDelete: () => void, onCrop: () => void) {
-    this.autoSel = h('select', { class: 'ib-select', title: 'What happens to images you paste from now on', 'aria-label': 'When pasting' },
-      ...[['off', 'On paste: keep'], ['match', 'On paste: match page'], ['light', 'On paste: light'], ['dark', 'On paste: dark']].map(([v, t]) => h('option', { value: v, selected: pasteMode() === v }, t)));
+  constructor(private viewer: Viewer, onDelete: () => void, onCrop: () => void, onOrder: (e: MouseEvent) => void, private angle: () => HTMLElement | null) {
+    this.autoSel = h('select', { class: 'ib-select', title: 'What happens to images you paste from now on', 'aria-label': 'On paste' },
+      ...[['off', 'Keep'], ['match', 'Match page'], ['light', 'Light'], ['dark', 'Dark']].map(([v, t]) => h('option', { value: v, selected: pasteMode() === v }, t)));
     this.autoSel.addEventListener('change', () => {
       try { localStorage.setItem('pdfy.pasteMode', this.autoSel.value); } catch { /* Storage may be off. */ }
     });
@@ -54,7 +59,7 @@ export class ImageBar {
     this.styleSel.addEventListener('change', () => void this.styleChanged());
     this.photos.addEventListener('change', () => this.choose({ keepPhotos: this.photos.checked }));
 
-    const compare = h('button', { class: 'ib-btn', title: 'Hold to see the original' }, icon('compareHold', 16));
+    const compare = h('button', { class: 'ib-btn', title: 'Hold to see the original', 'aria-label': 'Hold to see the original' }, icon('compareHold', 16));
     const swap = (show: boolean) => {
       const sel = this.viewer.selectedAnnot();
       const img = sel?.annot.image;
@@ -64,19 +69,19 @@ export class ImageBar {
       node?.setAttribute('href', blobUrl(show ? img.original : img.blob));
     };
     compare.addEventListener('pointerdown', () => swap(true));
-    for (const ev of ['pointerup', 'pointerleave', 'pointercancel']) compare.addEventListener(ev, () => swap(false));
+    for (const ev of ['pointerup', 'pointerleave', 'pointercancel', 'keyup', 'blur']) compare.addEventListener(ev, () => swap(false));
+    compare.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) swap(true); });
 
-    this.el = h('div', { class: 'image-bar', role: 'toolbar', 'aria-label': 'Image options', style: { display: 'none' } },
-      seg,
-      this.styleSel,
-      h('label', { class: 'ib-check', title: 'Leave photos inside the image unchanged' }, this.photos, 'Keep photos'),
-      compare,
-      h('button', { class: 'ib-btn', title: 'Rotate 90°', onclick: () => this.rotate() }, icon('rotateImage', 16)),
-      h('button', { class: 'ib-btn', title: 'Crop: drag over the part to keep', onclick: () => onCrop() }, icon('crop', 16)),
-      this.autoSel,
-      h('button', { class: 'ib-btn danger', title: 'Delete', onclick: onDelete }, icon('trash', 16)),
-      this.info,
-    );
+    // From what is used most to what is used least: what does not fit in the style bar goes under More from the end.
+    this.el = h('div', { class: 'image-bar', role: 'toolbar', 'aria-label': 'Image options', style: { display: 'none' } });
+    section(this.el, seg, this.styleSel, h('label', { class: 'ib-check', title: 'Leave photos inside the image unchanged' }, this.photos, 'Keep photos'), compare);
+    section(this.el, h('button', { class: 'ib-btn', title: 'Crop: drag over the part to keep', 'aria-label': 'Crop', onclick: () => onCrop() }, icon('crop', 16)),
+      this.turn,
+      h('button', { class: 'ib-btn', title: 'Rotate 90°', 'aria-label': 'Rotate 90°', onclick: () => this.rotate() }, icon('rotateImage', 16)));
+    section(this.el, h('button', { class: 'ib-btn', title: 'Order: put the image over or under other objects', 'aria-label': 'Order', 'aria-haspopup': 'menu', onclick: onOrder }, icon('layers', 16)),
+      h('button', { class: 'ib-btn danger', title: 'Delete', 'aria-label': 'Delete', onclick: onDelete }, icon('trash', 16)));
+    section(this.el, h('label', null, 'On paste', this.autoSel), this.info);
+    this.parts = [...this.el.children] as HTMLElement[];
     viewer.sizer.append(this.el);
     this.el.addEventListener('pointerdown', e => e.stopPropagation());
   }
@@ -145,7 +150,7 @@ export class ImageBar {
     }
   }
 
-  private setInfo(t: string) { this.info.textContent = t; }
+  private setInfo(t: string) { this.info.textContent = t; this.info.title = t; }
 
   private describe(a: Annot | undefined, ms?: number): string {
     const an = a?.image?.analysis;
@@ -166,21 +171,28 @@ export class ImageBar {
     const v = this.viewer.views.get(sel.page.id);
     if (!v) { this.el.style.display = 'none'; return; }
     const img = sel.annot.image!;
-    for (const [id, b] of this.modeBtns) b.classList.toggle('active', id === img.theme);
+    for (const [id, b] of this.modeBtns) { b.classList.toggle('active', id === img.theme); b.setAttribute('aria-pressed', String(id === img.theme)); }
     if (img.theme !== 'original' || !this.styleSel.dataset.touched) this.styleSel.value = img.style;
     this.photos.checked = img.keepPhotos;
+    if (!this.turn.contains(document.activeElement)) this.turn.replaceChildren(...[this.angle()].filter(n => n !== null));
 
-    const b = annotBounds(sel.annot);
-    const pts = [toScreen(v.vp, b[0], b[1]), toScreen(v.vp, b[2], b[3])];
-    const top = Math.min(pts[0][1], pts[1][1]);
-    const left = Math.min(pts[0][0], pts[1][0]);
-    const px = parseFloat(v.el.style.left) + left, py = parseFloat(v.el.style.top) + top;
-    this.el.style.display = 'flex';
-    const barH = this.el.offsetHeight || 44;
-    const barW = this.el.offsetWidth || 560;
-    const maxLeft = Math.max(8, this.viewer.sizer.offsetWidth - barW - 8);
-    this.el.style.left = `${Math.max(8, Math.min(px, maxLeft))}px`;
-    this.el.style.top = `${Math.max(4, py - barH - 10)}px`;
+    if (getSettings().styleBar === 'floating') {
+      if (this.parts[0].parentElement !== this.el) this.el.append(...this.parts);
+      const b = annotBounds(sel.annot);
+      const pts = [toScreen(v.vp, b[0], b[1]), toScreen(v.vp, b[2], b[3])];
+      const top = Math.min(pts[0][1], pts[1][1]);
+      const left = Math.min(pts[0][0], pts[1][0]);
+      const px = parseFloat(v.el.style.left) + left, py = parseFloat(v.el.style.top) + top;
+      this.el.style.display = 'flex';
+      // In the part of the page that is on the screen, on more rows when that is narrow.
+      const { scrollLeft, clientWidth } = this.viewer.scroller;
+      this.el.style.maxWidth = `${clientWidth - 16}px`;
+      const barH = this.el.offsetHeight || 44;
+      const barW = this.el.offsetWidth || 560;
+      const minLeft = scrollLeft + 8, maxLeft = Math.max(minLeft, Math.min(this.viewer.sizer.offsetWidth, scrollLeft + clientWidth) - barW - 8);
+      this.el.style.left = `${Math.max(minLeft, Math.min(px, maxLeft))}px`;
+      this.el.style.top = `${Math.max(4, py - barH - 10)}px`;
+    } else this.el.style.display = 'none';
 
     if (!img.analysis) {
       void ensureAnalysis(img).then(() => { if (this.current()?.annot.image === img && !this.busy) this.setInfo(this.describe(this.current()?.annot)); this.sync(); }).catch(() => {});

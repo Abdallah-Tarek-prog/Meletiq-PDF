@@ -1,4 +1,4 @@
-// Tests the study tools in the real PDFy.exe, where notes, equations and any-font text are printed by
+// Tests the study tools in the real Meletiq PDF.exe, where notes, equations and any-font text are printed by
 // the engine into real vector text. Also checks the font list from Windows and the reference window.
 // Copy dist to app/web first.
 import { spawn } from 'node:child_process';
@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const exe = process.env.PDFY_EXE ?? join(root, 'app', 'PDFy.exe');
+const exe = process.env.PDFY_EXE ?? join(root, 'app', 'Meletiq PDF.exe');
 const PORT = 9335;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 const results = [];

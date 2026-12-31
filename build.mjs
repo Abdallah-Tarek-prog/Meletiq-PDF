@@ -15,6 +15,8 @@ const entries = [
   { entryPoints: ['src/main.ts'], outfile: `${out}/app.js` },
   { entryPoints: ['src/workers/edit.worker.ts'], outfile: `${out}/edit.worker.js` },
   { entryPoints: ['src/workers/theme.worker.ts'], outfile: `${out}/theme.worker.js` },
+  { entryPoints: ['src/workers/speech.worker.ts'], outfile: `${out}/speech.worker.js` },
+  { entryPoints: ['src/workers/scripts.worker.ts'], outfile: `${out}/scripts.worker.js` },
 ];
 
 async function dirSize(d) {
@@ -28,6 +30,12 @@ async function dirSize(d) {
 async function copyStatic() {
   await mkdir(`${out}/vendor`, { recursive: true });
   await cp('public', out, { recursive: true });
+  // Ready-made figures, made with scripts/import-figures.mjs. Their licence and sources are in the folder.
+  await cp('vendor-figures', `${out}/figures`, { recursive: true, force: true }).catch(() => {});
+  if (process.env.MELETIQ_FIGURES) {
+    const { execFileSync } = await import('node:child_process');
+    execFileSync(process.execPath, ['scripts/import-figures.mjs', process.env.MELETIQ_FIGURES], { stdio: 'inherit' });
+  }
   const pdfjs = 'node_modules/pdfjs-dist';
   await cp(`${pdfjs}/build/pdf.worker.min.mjs`, `${out}/vendor/pdf.worker.min.mjs`);
   // The script engine for PDFs with buttons, page actions and form calculations. Loaded only when needed.
@@ -36,6 +44,7 @@ async function copyStatic() {
   await cp('vendor-ocr', `${out}/vendor/ocr`, { recursive: true, force: true }).catch(() => {});
   await cp('vendor-extra', `${out}/vendor/extra`, { recursive: true, force: true }).catch(() => {});
   await cp('vendor-math', `${out}/vendor/math`, { recursive: true, force: true }).catch(() => {});
+  await cp('vendor-voice', `${out}/vendor/voice`, { recursive: true, force: true }).catch(() => {});
   await cp('vendor-dict', `${out}/vendor/dict`, { recursive: true, force: true }).catch(() => {});
 }
 

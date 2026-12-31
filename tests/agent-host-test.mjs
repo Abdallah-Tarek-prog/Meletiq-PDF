@@ -5,7 +5,7 @@ import { createInterface } from 'node:readline';
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve, relative } from 'node:path';
 
-const exe = resolve(process.env.PDFY_EXE ?? 'host/bin/Release/net10.0-windows/PDFy.exe');
+const exe = resolve(process.env.PDFY_EXE ?? 'host/bin/Release/net10.0-windows/Meletiq PDF.exe');
 const output = resolve('tests/output');
 mkdirSync(output, { recursive: true });
 const work = mkdtempSync(join(output, 'agent-host-'));
@@ -66,7 +66,8 @@ try {
   const init = await request('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'Native test', version: '1' } });
   check(init.result.serverInfo.name === 'meletiq-pdf' && init.result.protocolVersion === '2025-11-25', 'MCP handshake over exe stdio');
   mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  check((await request('tools/list')).result.tools.length === 8, 'all eight tool schemas advertised');
+  const names = (await request('tools/list')).result.tools.map(t => t.name);
+  check(new Set(names).size === names.length && ['read_page', 'save_document', 'add_note', 'draw_elements', 'render_page', 'search_figures', 'rescale_page', 'reorder_annotations'].every(n => names.includes(n)), 'connector schemas advertised without duplicates');
   check((await tool('list_documents', {}, true)).includes('not running'), 'closed app gives a plain error without launching it');
   check((await request('missing-method')).error.code === -32601, 'unknown protocol methods return JSON-RPC errors');
   check((await request('tools/call', { name: 'missing', arguments: {} })).error.code === -32602, 'unknown tools rejected');

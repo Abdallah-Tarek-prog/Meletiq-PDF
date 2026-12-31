@@ -6,7 +6,9 @@ namespace PDFy;
 
 internal static class UpdatePackage
 {
-    internal static readonly string[] Roots = ["PDFy.exe", "Meletiq.ico", "WebView2Loader.dll", "runtimes", "web", "release.json"];
+    internal const string ExecutableName = "Meletiq PDF.exe";
+    internal const string LegacyExecutableName = "PDFy.exe";
+    internal static readonly string[] Roots = [ExecutableName, LegacyExecutableName, "Meletiq.ico", "WebView2Loader.dll", "runtimes", "web", "release.json"];
     private const long MaxExpandedBytes = 128 * 1024 * 1024;
     internal sealed record Manifest(string Version, Dictionary<string, string> Files);
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -59,7 +61,7 @@ internal static class UpdatePackage
         var version = ParseVersion(manifest.Version);
         if (expected is not null && version != expected) throw new InvalidDataException("Release versions do not match.");
         if (manifest.Files is null || manifest.Files.Count is < 5 or > 2000 ||
-            !manifest.Files.ContainsKey("PDFy.exe") || !manifest.Files.ContainsKey("web/index.html") ||
+            !(manifest.Files.ContainsKey(ExecutableName) || manifest.Files.ContainsKey(LegacyExecutableName)) || !manifest.Files.ContainsKey("web/index.html") ||
             !manifest.Files.ContainsKey("web/app.js") || !manifest.Files.ContainsKey("Meletiq.ico") || !manifest.Files.ContainsKey("WebView2Loader.dll"))
             throw new InvalidDataException("Required app files are missing.");
         var actual = Directory.GetFiles(payload, "*", SearchOption.AllDirectories);
@@ -83,7 +85,7 @@ internal static class UpdatePackage
 
     // Build a complete replacement beside the installation before moving any installed files.
     // The backup and replacement are on the same volume, so each directory rename is atomic.
-    internal static void Install(string payload, string installation)
+    internal static Manifest Install(string payload, string installation)
     {
         var manifest = Validate(payload);
         installation = Path.GetFullPath(installation);
@@ -134,6 +136,7 @@ internal static class UpdatePackage
             throw;
         }
         finally { if (Directory.Exists(replacement)) Directory.Delete(replacement, true); }
+        return manifest;
     }
 
     private static void Move(string source, string target)

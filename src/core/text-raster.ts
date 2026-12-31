@@ -41,8 +41,8 @@ export async function rgbaLine(a: Annot): Promise<ArrayBuffer> {
       ctx.textAlign = 'center';
       ctx.fillText(line, w / 2, h / 2 + size * 0.35);
     } else {
-      ctx.textAlign = rtl ? 'right' : 'left';
-      ctx.fillText(line, rtl ? w - pad : pad, pad + size * 0.85 + i * lead);
+      ctx.textAlign = a.align ?? (rtl ? 'right' : 'left');
+      ctx.fillText(line, ctx.textAlign === 'center' ? w / 2 : ctx.textAlign === 'right' ? w - pad : pad, pad + size * 0.85 + i * lead);
     }
   });
 

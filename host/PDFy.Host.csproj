@@ -6,14 +6,16 @@
     <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>PDFy</AssemblyName>
+    <AssemblyName>Meletiq PDF</AssemblyName>
     <RootNamespace>PDFy</RootNamespace>
     <ApplicationIcon>pdfy.ico</ApplicationIcon>
     <Product>Meletiq PDF</Product>
     <AssemblyTitle>Meletiq PDF</AssemblyTitle>
     <Description>PDF editor and study workspace</Description>
-    <Version>0.5.0</Version>
+    <Version>0.6.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Without this, switching the keyboard language raised an error inside the window every time. -->
+    <PredefinedCulturesOnly>false</PredefinedCulturesOnly>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
@@ -23,6 +25,11 @@
   <ItemGroup>
     <Content Include="pdfy.ico" Link="Meletiq.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4314.35" />
+    <!-- Read aloud's natural voice. Only the small C# part comes from NuGet: the full package is over 180 MB.
+         scripts/get-voice-engine.ps1 fetches the one file it needs, and it sits in runtimes, which older
+         versions' updaters already accept. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.Managed" Version="1.32.0" />
+    <Content Include="native/onnxruntime.dll" Link="runtimes/win-x64/native/onnxruntime.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 
 </Project>

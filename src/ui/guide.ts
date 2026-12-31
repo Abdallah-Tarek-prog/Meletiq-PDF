@@ -8,7 +8,7 @@ import { getSettings, saveSettings } from '../core/settings';
 import { h, icon } from './dom';
 
 /** Raise this when the guide gains something new, so it opens once after the update. */
-export const GUIDE_VERSION = '2026-12-02';
+export const GUIDE_VERSION = '2026-12-31';
 
 interface Slide { id: string; title: string; lead: string; points: string[]; keys?: string[]; isNew?: boolean; art: () => HTMLElement }
 
@@ -94,7 +94,7 @@ const SLIDES: Slide[] = [
   },
   {
     id: 'agents', title: 'Let an AI agent add explanations', lead: 'Ask Claude, or another agent on this PC, to explain a page. Its notes and buttons appear in the open PDF as it works.',
-    points: ['Off until you turn on AI agents in Settings, General and help. The setup line to copy is there too.', 'Everything an agent adds carries an Agent badge, and each change is one Undo.', 'It works only on this PC and in your own Windows account.'],
+    points: ['Off until you turn on AI agents in Settings, General and help. The setup line to copy is there too.', 'Only buttons, pins and sticky notes show an Agent label. You can undo each change separately.', 'It works only on this PC and in your own Windows account.'],
     isNew: true,
     art: () => el('ga-art', el('ga-ask', 'Explain this page with a button'), page(line(70), line(86), el('ga-agent', h('small', null, 'Agent'), line(92), line(74)), line(58))),
   },

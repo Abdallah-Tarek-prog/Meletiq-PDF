@@ -1,4 +1,4 @@
-// Tests the real PDFy.exe: starts it, drives it over the debug port, crashes its engine on purpose.
+// Tests the real Meletiq PDF.exe: starts it, drives it over the debug port, crashes its engine on purpose.
 import { spawn, execSync } from 'node:child_process';
 import { statSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const exe = process.env.PDFY_EXE ?? join(root, 'app', 'PDFy.exe');
+const exe = process.env.PDFY_EXE ?? join(root, 'app', 'Meletiq PDF.exe');
 const PORT = 9333;
 const results = [];
 const wait = ms => new Promise(r => setTimeout(r, ms));

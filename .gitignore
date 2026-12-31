@@ -5,6 +5,9 @@ app/
 host/bin/
 host/obj/
 
+# Fetched by scripts/get-voice-engine.ps1
+host/native/
+
 # Made by the tests
 tests/output/
 

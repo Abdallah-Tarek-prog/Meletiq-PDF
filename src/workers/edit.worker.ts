@@ -11,8 +11,12 @@ import {
 } from '@cantoo/pdf-lib';
 import * as fontkit from '@cantoo/fontkit';
 import { unzlibSync } from 'fflate';
-import { shapeOf, segsToPdf, measureLabel, calloutLeader, annotBounds, clampLines, dashPattern, headsOf, sampleCurve, visibleLines } from '../core/geometry';
-import type { BuildOptions, FontFamily, PdfAction, SaveAnnot, SavePage } from '../core/model';
+import { shapeOf, segsToPdf, measureLabel, calloutLeader, annotBounds, clampLines, dashPattern, diamondPoints, headsOf, linePath, sampleCurve, visibleLines } from '../core/geometry';
+import { lock } from '../core/lock';
+import { reportFrom } from './report';
+import { shrinkPictures } from './smallpictures';
+import type { BuildOptions, FontFamily, PdfAction, SaveAnnot, SavePage, Tip } from '../core/model';
+import { flagsWith, HIDDEN, readRecords, recordFor, RECORDS_KEY, writeRecords, type Details, type Entry, type Records } from '../core/records';
 import { actionToJs } from '../core/actions';
 
 export interface SourceInput { id: string; blob: Blob; password?: string; pages?: number }
@@ -24,9 +28,11 @@ export interface BuildJob {
   pages: SavePage[];
   options: BuildOptions;
   keepPassword?: string;
-  /** For 'look': which existing annotations on which page, in pdf.js id form such as "12R". */
-  look?: { pageIndex: number; ids: string[] };
+  look?: LookJob;
 }
+
+/** Which existing annotations on which page, in pdf.js id form such as "12R". turns: for each, the box and angle to turn it back upright from, if any. */
+export interface LookJob { pageIndex: number; ids: string[]; turns?: ({ rect: number[]; angle: number } | null)[] }
 
 export interface Inspection {
   pages: number;
@@ -52,17 +58,21 @@ export interface BuildResult {
   inspection?: Inspection;
   /** The file had parts the save engine could not read, so the result needs a closer look. */
   suspect?: boolean;
-  /** For 'look': one PDF with a page per annotation's look, each page the size of its box. */
-  looks?: { pdf: Blob | null; pages: ({ index: number; w: number; h: number } | null)[] };
+  /** For 'look': one PDF with a page per annotation's look, each page the size of its box, and where that box is. */
+  looks?: { pdf: Blob | null; pages: ({ index: number; x: number; y: number; w: number; h: number } | null)[] };
 }
 
 const SIGNATURE_HEX = 32768; // Matches the size the main app fills in.
 const RTL_TEXT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 const LATIN_ONLY = /^[\x20-\x7e\xa0-\xff]*$/;
 const scope = self as unknown as DedicatedWorkerGlobalScope;
+reportFrom(scope);
 
-scope.onmessage = async (e: MessageEvent<BuildJob>) => {
-  const job = e.data;
+// One job at a time: two documents saved at the same moment would otherwise take turns inside each other.
+let line: Promise<void> = Promise.resolve();
+scope.onmessage = (e: MessageEvent<BuildJob>) => { line = line.then(() => handle(e.data)); return line; };
+
+async function handle(job: BuildJob) {
   try {
     if (job.op === 'inspect') {
       scope.postMessage({ id: job.id, ok: true, inspection: await inspect(job.sources[0]) } satisfies BuildResult);
@@ -95,7 +105,7 @@ scope.onmessage = async (e: MessageEvent<BuildJob>) => {
   } catch (err) {
     scope.postMessage({ id: job.id, ok: false, error: err instanceof Error ? err.message : String(err) } satisfies BuildResult);
   }
-};
+}
 
 const N = (s: string) => PDFName.of(s);
 
@@ -115,6 +125,7 @@ async function loadDoc(input: SourceInput): Promise<PDFDocument> {
     ignoreEncryption: false,
     updateMetadata: false,
     throwOnInvalidObject: false,
+    parseSpeed: Infinity, // Its pauses are for a window to stay responsive, and this is a worker.
   } as Parameters<typeof PDFDocument.load>[1]);
 }
 
@@ -133,11 +144,14 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
   const fonts = new FontBox(doc, options.fontBase, options.wholeFonts);
 
   // 1. Work out the final page list without moving anything yet.
+  const entries: Entries = new Map();
+  const records = recordsIn(doc), othersRecords = new Map<string, Records | undefined>();
   const others = new Map<string, PDFDocument>();
   const used = new Set<number>();
   const final: PDFPage[] = [];
   const removedSlots: Set<number>[] = [];
   const flattenSlots: Set<number>[] = [];
+  const restackedSlots: Map<SaveAnnot, number[]>[] = [];
   const rotations: number[] = [];
   for (let i = 0; i < pages.length; i++) {
     const p = pages[i];
@@ -147,18 +161,21 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
       page.setMediaBox(p.view[0], p.view[1], p.view[2] - p.view[0], p.view[3] - p.view[1]);
       removedSlots.push(new Set());
       flattenSlots.push(new Set());
+      restackedSlots.push(new Map());
       rotations.push(p.absoluteRotate);
     } else if (p.source === baseId && !used.has(p.index)) {
       page = originals[p.index];
       removedSlots.push(annotationSlots(page, p.removed));
       flattenSlots.push(annotationSlots(page, p.flatten ?? []));
+      restackedSlots.push(originalSlots(page, p.annots));
       rotations.push(((page.getRotation().angle + p.rotate) % 360 + 360) % 360);
       used.add(p.index);
+      retag(page, page, records, p.tags, entries);
     } else {
       let from: PDFDocument = doc;
       if (p.source !== baseId) {
         let o = others.get(p.source);
-        if (!o) { o = await loadDoc(inputs.get(p.source)!); others.set(p.source, o); }
+        if (!o) { o = await loadDoc(inputs.get(p.source)!); others.set(p.source, o); othersRecords.set(p.source, recordsIn(o)); }
         from = o;
       }
       const original = from.getPage(p.index);
@@ -166,8 +183,10 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
       // original IDs to their array slots before copying, never to destination reference numbers.
       removedSlots.push(annotationSlots(original, p.removed));
       flattenSlots.push(annotationSlots(original, p.flatten ?? []));
+      restackedSlots.push(originalSlots(original, p.annots));
       rotations.push(((original.getRotation().angle + p.rotate) % 360 + 360) % 360);
       [page] = await doc.copyPages(from, [p.index]);
+      retag(page, original, from === doc ? records : othersRecords.get(p.source), p.tags, entries);
     }
     final.push(page);
     if (i % 50 === 0) progress((i / pages.length) * 0.3);
@@ -186,14 +205,37 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
       // Existing annotations flattened one by one are drawn into the page before anything is removed.
       const flattened = flattenChosen(doc, page, flattenSlots[i], warnings);
       const gone = new Set([...removedSlots[i], ...flattened]);
-      if (gone.size) removeAnnots(page, gone);
+      const originals = new Map([...restackedSlots[i]].map(([a, slots]) => [a, slots.map(at => annotsOf(page)!.get(at) as PDFRef)]));
+      if (gone.size) removeAnnots(page, gone, true);
       page.setRotation(degrees(rotations[i]));
-      if (p.crop) page.setCropBox(p.crop[0], p.crop[1], p.crop[2] - p.crop[0], p.crop[3] - p.crop[1]);
+      if (p.crop) {
+        const [l, b, r, t] = p.crop;
+        // A writing margin outside the original paper must also fit inside the MediaBox.
+        const media = page.getMediaBox();
+        const x = Math.min(l, media.x), y = Math.min(b, media.y);
+        if (x < media.x || y < media.y || r > media.x + media.width || t > media.y + media.height) {
+          page.setMediaBox(x, y, Math.max(r, media.x + media.width) - x, Math.max(t, media.y + media.height) - y);
+        }
+        page.setCropBox(l, b, r - l, t - b);
+      }
+      // What the file already has is under everything added here, so flattening draws it first.
+      if (options.flattenAnnots) flattenPage(doc, page);
       for (const a of p.annots) {
+        if (a.original) {
+          // Taken out above with the other changed annotations. It goes back as it was, in its new place.
+          const refs = originals.get(a) ?? [];
+          for (const ref of refs) page.node.addAnnot(ref);
+          const main = refs.find(ref => !doc.context.lookup(ref, PDFDict).has(N('IRT')));
+          if (a.details && main) describe(doc, main, a.details, entries);
+          if (a.flat && refs.length) removeAnnots(page, flattenChosen(doc, page, new Set([annotsOf(page)!.size() - 1]), warnings));
+          if (options.flattenAnnots) flattenPage(doc, page);
+          continue;
+        }
         if (options.pdfa) a.embedFonts = true;
         // An edit that cannot be written must not vanish quietly. Failing here sends the document
         // to the rebuild, which keeps every edit.
-        await addAnnot(doc, page, a, fonts, options);
+        const ref = await addAnnot(doc, page, a, fonts, options);
+        if (ref && a.details) describe(doc, ref, a.details, entries);
       }
       if (p.hiddenText?.length) await drawHiddenText(page, p.hiddenText, fonts);
       if (p.openAction !== undefined) setPageOpen(doc, page, p.openAction);
@@ -221,6 +263,7 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
     const ref = doc.context.trailerInfo.Info ??= doc.context.register(doc.context.obj({}));
     doc.context.lookup(ref, PDFDict).set(N('MeletiqPapers'), PDFString.of(JSON.stringify(pages.map(p => ({ paper: p.paper, background: p.background })))));
   }
+  saveRecords(doc, final, entries);
   if (options.stripMetadata) stripMetadata(doc);
   if (options.bookmarks) addBookmarks(doc, final, options.bookmarks);
   for (const f of options.attachments ?? []) {
@@ -228,15 +271,16 @@ async function build(job: BuildJob, warnings: string[], progress: (p: number) =>
   }
   if (options.pdfa) doc.convertToPDFA({ conformance: options.pdfa });
   if (options.signature) await addSignatureSlot(doc, final, options.signature, fonts);
-  if (options.compress) await compressImages(doc, options.compress, warnings, f => progress(0.7 + f * 0.2));
+  if (options.compress && 'smart' in options.compress) await shrinkPictures(doc, f => progress(0.4 + f * 0.5));
+  else if (options.compress) await compressImages(doc, options.compress, warnings, f => progress(0.7 + f * 0.2));
 
   removeUnreachable(doc);
   progress(0.92);
 
   const password = options.encrypt ?? (job.keepPassword ? { userPassword: job.keepPassword, ownerPassword: job.keepPassword } : null);
-  if (password) doc.encrypt(password as Parameters<PDFDocument['encrypt']>[0]);
+  if (password) lock(doc, password as Parameters<typeof lock>[1]);
 
-  const saveOptions = { useObjectStreams: !password && !options.signature, addDefaultPage: pages.length === 0, updateFieldAppearances: false };
+  const saveOptions = { useObjectStreams: !password && !options.signature, addDefaultPage: pages.length === 0, updateFieldAppearances: false, objectsPerTick: Infinity };
   let out: Uint8Array;
   try {
     out = await doc.save(saveOptions as Parameters<PDFDocument['save']>[0]);
@@ -481,6 +525,9 @@ function annotsOf(page: PDFPage): PDFArray | undefined {
   return a instanceof PDFArray ? a : undefined;
 }
 
+/** An object's id the way the page reader writes it. */
+const readerId = (v: PDFRef) => `${v.objectNumber}R${v.generationNumber || ''}`;
+
 function annotationSlots(page: PDFPage, ids: string[]): Set<number> {
   const slots = new Set<number>();
   const arr = annotsOf(page);
@@ -488,19 +535,101 @@ function annotationSlots(page: PDFPage, ids: string[]): Set<number> {
   const want = new Set(ids);
   for (let i = 0; i < arr.size(); i++) {
     const v = arr.get(i);
-    if (v instanceof PDFRef) {
-      const id = v.generationNumber ? `${v.objectNumber}R${v.generationNumber}` : `${v.objectNumber}R`;
-      if (want.has(id)) slots.add(i);
-    }
+    if (v instanceof PDFRef && want.has(readerId(v))) slots.add(i);
   }
   return slots;
 }
 
-function removeAnnots(page: PDFPage, slots: Set<number>) {
+// ---- Names, groups, connections and exact shapes. See core/records.ts. ----
+
+/** What is written down about each annotation of the new file. */
+type Entries = Map<PDFRef, Entry>;
+
+const wordsOf = (v: unknown) => (v instanceof PDFString || v instanceof PDFHexString ? v.decodeText() : undefined);
+
+function recordsIn(doc: PDFDocument): Records | undefined {
+  const info = doc.context.trailerInfo.Info, dict = info && doc.context.lookup(info);
+  return dict instanceof PDFDict ? readRecords(wordsOf(dict.lookup(N(RECORDS_KEY)))) : undefined;
+}
+
+/** The type, box and date of an annotation, by which its entry knows it again. */
+function markOf(dict: PDFDict): Pick<Entry, 'type' | 'box' | 'when'> | null {
+  const type = dict.lookup(N('Subtype')), rect = dict.lookup(N('Rect'));
+  const r = rect instanceof PDFArray ? rect.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : NaN)) : [];
+  if (!(type instanceof PDFName) || r.length !== 4 || !r.every(Number.isFinite)) return null;
+  return { type: type.decodeText(), box: [Math.min(r[0], r[2]), Math.min(r[1], r[3]), Math.max(r[0], r[2]), Math.max(r[1], r[3])], when: wordsOf(dict.lookup(N('M'))) };
+}
+
+/** Writes down what is known about an annotation, over what was. Whether it is hidden or locked goes into its flags. */
+function describe(doc: PDFDocument, ref: PDFRef, { hidden, locked, ...details }: Details, entries: Entries) {
+  const dict = doc.context.lookup(ref), mark = dict instanceof PDFDict ? markOf(dict) : null;
+  if (!mark) return;
+  const flags = (dict as PDFDict).lookup(N('F')), was = flags instanceof PDFNumber ? flags.asNumber() : 0, now = flagsWith(was, { hidden, locked });
+  if (now !== was) (dict as PDFDict).set(N('F'), PDFNumber.of(now));
+  // Without a shape of its own, it keeps the one the file had for it.
+  entries.set(ref, { ...entries.get(ref), ...details, ...mark, full: details.full ?? entries.get(ref)?.full });
+}
+
+/** Takes over what a page's own file says about its annotations, then what was changed since. A copied page has them in the same order. */
+function retag(page: PDFPage, original: PDFPage, records: Records | undefined, tags: SavePage['tags'], entries: Entries) {
+  const now = annotsOf(page), was = annotsOf(original);
+  if (!now || !was || (!records && !tags?.length)) return;
+  const changed = new Map(tags?.map(t => [t.ref, t.details]));
+  for (let i = 0; i < Math.min(now.size(), was.size()); i++) {
+    const ref = now.get(i), old = was.get(i), dict = now.lookup(i);
+    if (!(ref instanceof PDFRef) || !(old instanceof PDFRef) || !(dict instanceof PDFDict)) continue;
+    const mark = markOf(dict), entry = mark && recordFor(records, readerId(old), mark.type, mark.box, mark.when), details = changed.get(readerId(old));
+    if (entry) entries.set(ref, entry);
+    if (details) describe(page.doc, ref, details, entries);
+  }
+}
+
+/** Puts the entries of all annotations that made it into the file in its document information. */
+function saveRecords(doc: PDFDocument, pages: PDFPage[], entries: Entries) {
+  const kept = new Map<string, Entry>();
+  if (entries.size) for (const page of pages) for (const ref of annotsOf(page)?.asArray() ?? []) {
+    const entry = ref instanceof PDFRef ? entries.get(ref) : undefined;
+    if (entry) kept.set(readerId(ref as PDFRef), entry);
+  }
+  if (!kept.size) {
+    const info = doc.context.trailerInfo.Info, dict = info && doc.context.lookup(info);
+    if (dict instanceof PDFDict) dict.delete(N(RECORDS_KEY));
+    return;
+  }
+  const info = doc.context.trailerInfo.Info ??= doc.context.register(doc.context.obj({}));
+  doc.context.lookup(info, PDFDict).set(N(RECORDS_KEY), PDFString.of(writeRecords(kept)));
+}
+
+/** Where the file's own copies are of annotations that only changed places, each with its replies. */
+function originalSlots(page: PDFPage, annots: SaveAnnot[]): Map<SaveAnnot, number[]> {
+  return new Map(annots.filter(a => a.original).map(a => [a, [...annotationSlots(page, a.original!)]]));
+}
+
+function removeAnnots(page: PDFPage, slots: Set<number>, withFields = false) {
   const arr = annotsOf(page);
   if (!arr) return;
   // Unreferenced objects are removed at the end; another page may still use this annotation ref.
+  const refs = [...slots].map(i => arr.get(i));
   for (let i = arr.size() - 1; i >= 0; i--) if (slots.has(i)) arr.remove(i);
+  if (withFields) for (const ref of refs) if (ref instanceof PDFRef) dropField(page.doc, ref);
+}
+
+/** A form control taken off its page leaves the form too, with its field when that was its only place. */
+function dropField(doc: PDFDocument, ref: PDFRef) {
+  const ctx = doc.context, own = ctx.lookup(ref), form = doc.catalog.lookupMaybe(N('AcroForm'), PDFDict);
+  if (!form || !(own instanceof PDFDict) || own.lookup(N('Subtype')) !== N('Widget')) return;
+  if (doc.getPages().some(p => { const arr = annotsOf(p); return !!arr && arr.asArray().includes(ref); })) return;
+  const take = (list: PDFArray | undefined, item: PDFRef) => { const at = list?.indexOf(item) ?? -1; if (at >= 0) list!.remove(at); return at >= 0; };
+  let child = ref, dict: PDFDict = own;
+  for (let guard = 0; guard < 20; guard++) {
+    const up = dict.get(N('Parent')), parent = up instanceof PDFRef ? ctx.lookup(up) : undefined;
+    if (!(up instanceof PDFRef) || !(parent instanceof PDFDict)) { take(form.lookupMaybe(N('Fields'), PDFArray), child); return; }
+    const kids = parent.lookupMaybe(N('Kids'), PDFArray);
+    take(kids, child);
+    if (kids?.size()) return;
+    child = up;
+    dict = parent;
+  }
 }
 
 const FONTS: Record<FontFamily, [StandardFonts, StandardFonts, StandardFonts, StandardFonts]> = {
@@ -709,7 +838,8 @@ async function textOps(doc: PDFDocument, a: SaveAnnot, fonts: FontBox, resources
   lines.forEach((line, i) => {
     if (!line) return;
     // Right-to-left lines start from the right edge of the box.
-    const x = RTL_TEXT.test(line) ? Math.max(pad, w - pad - used.widthOfTextAtSize(line, size)) : pad;
+    const side = a.align ?? (RTL_TEXT.test(line) ? 'right' : 'left'), room = w - pad * 2 - used.widthOfTextAtSize(line, size);
+    const x = pad + (side === 'left' ? 0 : Math.max(0, side === 'center' ? room / 2 : room));
     ops += `1 0 0 1 ${num(x)} ${num(h - pad - size * 0.85 - i * lead)} Tm\n${used.encodeText(line).toString()} Tj\n`;
   });
   return ops + 'ET\nQ\n';
@@ -718,12 +848,21 @@ async function textOps(doc: PDFDocument, a: SaveAnnot, fonts: FontBox, resources
 const SUBTYPES: Record<string, string> = {
   highlight: 'Highlight', underline: 'Underline', strikeout: 'StrikeOut', squiggly: 'Squiggly',
   ink: 'Ink', rect: 'Square', ellipse: 'Circle', line: 'Line', arrow: 'Line', polygon: 'Polygon', polyline: 'PolyLine',
-  cloud: 'Polygon', text: 'FreeText', callout: 'FreeText', note: 'Text', stamp: 'Stamp', image: 'Stamp',
+  diamond: 'Polygon', cloud: 'Polygon', text: 'FreeText', callout: 'FreeText', note: 'Text', stamp: 'Stamp', image: 'Stamp',
   measure: 'Line', redact: 'Redact', whiteout: 'Square', math: 'Stamp',
 };
 
-async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: FontBox, options: BuildOptions) {
+/** The nearest arrowhead PDF has a name for. The exact one is in the look and in our own record. */
+const ENDINGS: Record<Tip, string> = {
+  triangle: 'ClosedArrow', 'triangle-outline': 'ClosedArrow', arrow: 'OpenArrow', bar: 'Butt', dot: 'Circle', 'dot-outline': 'Circle',
+  diamond: 'Diamond', 'diamond-outline': 'Diamond', crow: 'ROpenArrow',
+};
+
+/** Returns the new annotation, unless there is none to hold on to: links, form fields and what is drawn into the page. */
+async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: FontBox, options: BuildOptions): Promise<PDFRef | undefined> {
   const ctx = doc.context;
+  // Something hidden does not show up again because the rest is merged into the page.
+  if (a.hidden && options.flattenAnnots) return;
   if (a.kind === 'link') {
     const ref = ctx.register(ctx.obj({
       Type: 'Annot', Subtype: 'Link', Rect: a.rect, Border: [0, 0, 0], F: 4,
@@ -733,7 +872,7 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
     return;
   }
   if (a.field) { await addField(doc, page, a, fonts); return; }
-  if (a.attachmentBytes) { addFileNote(doc, page, a); return; }
+  if (a.attachmentBytes) return addFileNote(doc, page, a);
   if (a.kind === 'attachment') throw new Error('The pinned file has no readable bytes.');
 
   const ap = await buildAppearance(doc, a, fonts);
@@ -752,7 +891,7 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
   const subtype = curved ? 'PolyLine' : SUBTYPES[a.kind] ?? 'Square';
   const dict = ctx.obj({
     Type: 'Annot', Subtype: subtype,
-    Rect: ap.bbox, F: 4, CA: a.opacity,
+    Rect: ap.bbox, F: flagsWith(a.flags, a) | 4, CA: a.opacity,
     AP: { N: form },
   }) as PDFDict;
   dict.set(N('NM'), PDFHexString.fromText(`pdfy-${a.id}`));
@@ -766,8 +905,10 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
   if (a.fill) dict.set(N('IC'), ctx.obj(hexRgb(a.fill)));
   const endings = () => {
     const h = headsOf(a as never);
-    return ctx.obj([N(h.start ? 'ClosedArrow' : 'None'), N(h.end ? 'ClosedArrow' : 'None')]);
+    return ctx.obj([N(h.start ? ENDINGS[a.tips?.start ?? 'triangle'] : 'None'), N(h.end ? ENDINGS[a.tips?.end ?? 'triangle'] : 'None')]);
   };
+  // The whole line, not the one drawn, which stops where its arrowheads begin.
+  const samples = () => ctx.obj(sampleCurve(linePath(a as never)));
 
   switch (a.kind) {
     case 'highlight': case 'underline': case 'strikeout': case 'squiggly':
@@ -777,18 +918,20 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
       if (a.marker) dict.set(N('IT'), N('FreehandHighlight'));
       break;
     case 'line': case 'arrow': case 'measure':
-      if (curved) { dict.set(N('Vertices'), ctx.obj(sampleCurve(shapeOf(a as never).stroke))); dict.set(N('LE'), endings()); break; }
+      if (curved) { dict.set(N('Vertices'), samples()); dict.set(N('LE'), endings()); break; }
       dict.set(N('L'), ctx.obj((a.pts ?? []).slice(0, 4)));
       if (a.kind !== 'measure' && (a.kind === 'arrow' || a.heads)) dict.set(N('LE'), endings());
       break;
+    case 'diamond': dict.set(N('Vertices'), ctx.obj(diamondPoints(a))); break;
     case 'polygon': case 'polyline': case 'cloud':
-      dict.set(N('Vertices'), ctx.obj(curved ? sampleCurve(shapeOf(a as never).stroke) : a.pts ?? []));
+      dict.set(N('Vertices'), curved ? samples() : ctx.obj(a.pts ?? []));
       if (a.kind === 'polyline' && a.heads && a.heads !== 'none') dict.set(N('LE'), endings());
       if (a.kind === 'cloud') dict.set(N('BE'), ctx.obj({ S: 'C', I: 1 }));
       break;
     case 'text': case 'callout': {
       const c = hexRgb(a.textColor ?? a.color);
       dict.set(N('DA'), PDFString.of(`${num(c[0])} ${num(c[1])} ${num(c[2])} rg /Helv ${a.fontSize ?? 12} Tf`));
+      if (a.align) dict.set(N('Q'), PDFNumber.of(['left', 'center', 'right'].indexOf(a.align)));
       if (a.kind === 'callout' && a.pts) {
         const leader = calloutLeader(a as never);
         const flat = leader.flatMap(s => s.slice(1) as number[]);
@@ -811,6 +954,7 @@ async function addAnnot(doc: PDFDocument, page: PDFPage, a: SaveAnnot, fonts: Fo
   const parent = ctx.register(dict);
   page.node.addAnnot(parent);
   addThread(doc, page, a, parent);
+  return parent;
 }
 
 /** Replies and review status, stored the standard way so other PDF apps show them as a thread. */
@@ -874,7 +1018,28 @@ function setPageOpen(doc: PDFDocument, page: PDFPage, a: PdfAction | null) {
   aa.set(N('O'), jsAction(doc, actionToJs(a)));
 }
 
-function addFileNote(doc: PDFDocument, page: PDFPage, a: SaveAnnot) {
+/**
+ * What a video or lesson looks like where it cannot play: its picture, in proportion on white, and a play sign
+ * for a video. Its angle is the page's own, so the picture is upright on a turned page.
+ */
+async function mediaLook(doc: PDFDocument, a: SaveAnnot, resources: PDFDict): Promise<string> {
+  const [x0, y0, x1, y1] = a.rect, side = Math.round((a.angle ?? 0) / 90) % 2, w = side ? y1 - y0 : x1 - x0, h = side ? x1 - x0 : y1 - y0;
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  let ops = placeOps({ ...a, rect: [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2] }) + `1 g 0 0 ${num(w)} ${num(h)} re f\n`;
+  if (a.imageBytes) {
+    const bytes = new Uint8Array(a.imageBytes), img = a.imageType === 'jpg' ? await doc.embedJpg(bytes) : await doc.embedPng(bytes);
+    const k = Math.min(w / img.width, h / img.height), iw = img.width * k, ih = img.height * k;
+    resources.set(N('XObject'), doc.context.obj({ Im0: img.ref }));
+    ops += `q ${num(iw)} 0 0 ${num(ih)} ${num((w - iw) / 2)} ${num((h - ih) / 2)} cm /Im0 Do Q\n`;
+  }
+  if (a.media?.kind === 'video') {
+    const r = Math.min(w, h, 160) * 0.16, x = w / 2, y = h / 2;
+    ops += `0.07 0.11 0.17 rg ${num(x - r)} ${num(y - r)} ${num(r * 2)} ${num(r * 2)} re f\n1 g ${num(x - r * 0.4)} ${num(y - r * 0.55)} m ${num(x + r * 0.6)} ${num(y)} l ${num(x - r * 0.4)} ${num(y + r * 0.55)} l h f\n`;
+  }
+  return `${ops}0.6 G 0.5 w 0.25 0.25 ${num(w - 0.5)} ${num(h - 0.5)} re S\nQ\n`;
+}
+
+async function addFileNote(doc: PDFDocument, page: PDFPage, a: SaveAnnot): Promise<PDFRef> {
   const ctx = doc.context;
   const bytes = new Uint8Array(a.attachmentBytes!);
   const name = a.attachment?.name ?? 'attachment';
@@ -892,11 +1057,12 @@ function addFileNote(doc: PDFDocument, page: PDFPage, a: SaveAnnot) {
   const icon = shapeOf(a as never);
   const w = x1 - x0, h = y1 - y0;
   // A simple coloured tab, so the spot is visible in every viewer.
-  const ops = `q ${rgbOp(a.color, 'rg')}${rgbOp('#5f5a2a', 'RG')}0.75 w ${segsToPdf(icon.fill)}B Q`;
+  const resources = ctx.obj({}) as unknown as PDFDict;
+  const ops = a.media ? await mediaLook(doc, a, resources) : `q ${rgbOp(a.color, 'rg')}${rgbOp('#5f5a2a', 'RG')}0.75 w ${segsToPdf(icon.fill)}B Q`;
   const ap = ctx.register(ctx.flateStream(ops, {
-    Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [x0, y0, x1, y1], Resources: ctx.obj({}),
+    Type: 'XObject', Subtype: 'Form', FormType: 1, BBox: [x0, y0, x1, y1], Resources: resources,
   } as never));
-  const dict = ctx.obj({ Type: 'Annot', Subtype: 'FileAttachment', Rect: a.rect, F: 4, FS: specRef, AP: { N: ap } } as never) as unknown as PDFDict;
+  const dict = ctx.obj({ Type: 'Annot', Subtype: 'FileAttachment', Rect: a.rect, F: flagsWith(a.flags, a) | 4, FS: specRef, AP: { N: ap } } as never) as unknown as PDFDict;
   void w; void h;
   dict.set(N('Name'), N(a.attachment?.voice ? 'Speaker' : 'Paperclip'));
   dict.set(N('NM'), PDFHexString.fromText(`pdfy-${a.id}`));
@@ -904,7 +1070,9 @@ function addFileNote(doc: PDFDocument, page: PDFPage, a: SaveAnnot) {
   dict.set(N('Contents'), PDFHexString.fromText(a.contents ?? name));
   if (a.author) dict.set(N('T'), PDFHexString.fromText(a.author));
   dict.set(N('M'), PDFString.fromDate(new Date(a.created ?? Date.now())));
-  page.node.addAnnot(ctx.register(dict));
+  const ref = ctx.register(dict);
+  page.node.addAnnot(ref);
+  return ref;
 }
 
 /**
@@ -1030,7 +1198,7 @@ function drawForm(page: PDFPage, form: PDFRef, a: number, b: number, c: number, 
  * the size of its box. Used when a picture another app placed (often as a stamp) is moved, so it
  * keeps its own appearance.
  */
-async function looksOf(input: SourceInput, want: { pageIndex: number; ids: string[] }): Promise<NonNullable<BuildResult['looks']>> {
+async function looksOf(input: SourceInput, want: LookJob): Promise<NonNullable<BuildResult['looks']>> {
   // Pages with stamps are usually read one after another, so the parsed file is kept until a save
   // needs the memory or the engine stops when idle.
   const key = `${input.id}|${input.blob.size}`;
@@ -1040,20 +1208,23 @@ async function looksOf(input: SourceInput, want: { pageIndex: number; ids: strin
   const arr = annotsOf(page);
   const pages: NonNullable<BuildResult['looks']>['pages'] = [];
   const scratch: number[] = [];
-  for (const id of want.ids) {
+  for (const [i, id] of want.ids.entries()) {
     const slot = [...annotationSlots(page, [id])][0];
     const dict = slot === undefined ? undefined : arr?.lookup(slot);
     const placed = dict instanceof PDFDict ? placedAppearance(doc, dict) : null;
     const rectObj = dict instanceof PDFDict ? dict.lookup(N('Rect')) : undefined;
     if (!placed || !(rectObj instanceof PDFArray)) { pages.push(null); continue; }
-    const r = rectObj.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : 0));
+    const back = want.turns?.[i], r = back?.rect ?? rectObj.asArray().map(v => (v instanceof PDFNumber ? v.asNumber() : 0));
     const x0 = Math.min(r[0], r[2]), y0 = Math.min(r[1], r[3]), w = Math.abs(r[2] - r[0]), h = Math.abs(r[3] - r[1]);
     if (!(w > 0.5 && h > 0.5)) { pages.push(null); continue; }
     // A scratch page in the same file holds just this look; only those pages are copied out.
     const sheet = doc.addPage([w, h]);
     const [a, b, c, d, e, f] = placed.m;
-    drawForm(sheet, placed.form, a, b, c, d, e - x0, f - y0);
-    pages.push({ index: scratch.length, w, h });
+    if (back) {
+      const ang = (back.angle * Math.PI) / 180, cos = Math.cos(ang), sin = Math.sin(ang), dx = e - x0 - w / 2, dy = f - y0 - h / 2;
+      drawForm(sheet, placed.form, cos * a + sin * b, cos * b - sin * a, cos * c + sin * d, cos * d - sin * c, cos * dx + sin * dy + w / 2, cos * dy - sin * dx + h / 2);
+    } else drawForm(sheet, placed.form, a, b, c, d, e - x0, f - y0);
+    pages.push({ index: scratch.length, x: x0, y: y0, w, h });
     scratch.push(doc.getPageCount() - 1);
   }
   if (!scratch.length) return { pdf: null, pages };
@@ -1131,18 +1302,21 @@ function flattenChosen(doc: PDFDocument, page: PDFPage, slots: Set<number>, warn
   return remove;
 }
 
-/** Draws every annotation's appearance into the page, then removes the annotation. */
-function flattenPage(doc: PDFDocument, page: PDFPage, warnings: string[]) {
+/** Draws every annotation's appearance into the page, bottom one first so they stack as before, then removes the annotations. */
+function flattenPage(doc: PDFDocument, page: PDFPage, warnings?: string[]) {
   const arr = annotsOf(page);
   if (!arr) return;
+  const drawn = new Set<number>();
   let kept = 0;
-  for (let i = arr.size() - 1; i >= 0; i--) {
+  for (let i = 0; i < arr.size(); i++) {
     const dict = arr.lookup(i);
     if (!(dict instanceof PDFDict)) continue;
     const sub = dict.lookup(N('Subtype'));
     const subName = sub instanceof PDFName ? sub.decodeText() : '';
-    if (subName === 'Popup') { arr.remove(i); continue; }
+    if (subName === 'Popup') { drawn.add(i); continue; }
     if (subName === 'Link' || subName === 'Widget') continue;
+    const flags = dict.lookup(N('F'));
+    if (flags instanceof PDFNumber && flags.asNumber() & HIDDEN) { drawn.add(i); continue; }
     const ap = dict.lookup(N('AP'));
     let normal = ap instanceof PDFDict ? ap.get(N('N')) : undefined;
     const resolved = normal ? doc.context.lookup(normal) : undefined;
@@ -1170,10 +1344,11 @@ function flattenPage(doc: PDFDocument, page: PDFPage, warnings: string[]) {
       if (tx0 === tx1 || ty0 === ty1 || rx0 === rx1 || ry0 === ry1) { kept++; continue; }
       const sx = tx1 - tx0 ? (rx1 - rx0) / (tx1 - tx0) : 1, sy = ty1 - ty0 ? (ry1 - ry0) / (ty1 - ty0) : 1;
       drawForm(page, normal, sx, 0, 0, sy, rx0 - tx0 * sx, ry0 - ty0 * sy);
-      arr.remove(i);
+      drawn.add(i);
     } else kept++;
   }
-  if (kept) warnings.push(`${kept} annotation${kept === 1 ? ' was' : 's were'} kept editable because an appearance could not be drawn safely.`);
+  removeAnnots(page, drawn);
+  if (kept) warnings?.push(`${kept} annotation${kept === 1 ? ' was' : 's were'} kept editable because an appearance could not be drawn safely.`);
 }
 
 /** Words drawn in invisible mode, so search and copy work on scanned pages but nothing shows. */

@@ -21,7 +21,7 @@ console.log(`${names.length} files, ${Math.round(names.reduce((s, n) => s + stat
 
 const server = spawn(process.execPath, ['serve.mjs'], { cwd: root, env: { ...process.env, PORT: String(WEB_PORT), CORPUS_DIR: corpus }, stdio: 'ignore' });
 const profile = mkdtempSync(join(tmpdir(), 'pdfy-edge-corpus-'));
-const edge = spawn(EDGE, ['--headless=new', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--window-size=1200,800', '--no-first-run', '--disable-extensions', `http://localhost:${WEB_PORT}/`], { stdio: 'ignore' });
+const edge = spawn(EDGE, ['--headless=new', '--mute-audio', `--remote-debugging-port=${CDP_PORT}`, `--user-data-dir=${profile}`, '--window-size=1200,800', '--no-first-run', '--disable-extensions', `http://localhost:${WEB_PORT}/`], { stdio: 'ignore' });
 
 class Tab {
   constructor(ws) {

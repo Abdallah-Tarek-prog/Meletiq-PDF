@@ -1,7 +1,7 @@
 // Any colour: a colour field, a hue bar, typed codes, an eyedropper that reads from anywhere on screen,
 // ready-made palettes, and colours you starred or used recently.
 
-import { clear, h, icon } from './dom';
+import { clear, h, icon, safe } from './dom';
 
 const RECENT = 'pdfy.colourRecent';
 const FAV = 'pdfy.colourFavourites';
@@ -44,10 +44,25 @@ export function normaliseHex(text: string): string | null {
   return /^[0-9a-f]{6}$/.test(t) ? `#${t}` : null;
 }
 
+const remember = (colour: string) => write(RECENT, [colour, ...read(RECENT).filter(c => c !== colour)].slice(0, 12));
+
+type Dropper = new () => { open(): Promise<{ sRGBHex: string }> };
+const dropperOf = () => (window as unknown as { EyeDropper?: Dropper }).EyeDropper;
+
+/** The eyedropper: takes a colour from anywhere on screen. Null when it is cancelled, with Escape for example. */
+export async function pickFromScreen(): Promise<string | null> {
+  const Dropper = dropperOf();
+  if (!Dropper) throw new Error('Colours cannot be read from the screen here.');
+  let colour: string | null;
+  try { colour = normaliseHex((await new Dropper().open()).sRGBHex); } catch { return null; }
+  if (colour) remember(colour);
+  return colour;
+}
+
 let open: { close(): void } | null = null;
 
-/** Opens the picker beside an element. onPick runs when a colour is settled on. */
-export function openColourPicker(anchor: HTMLElement, value: string, onPick: (hex: string) => void, onDismiss?: () => void) {
+/** Opens the picker beside an element. onPick runs when a colour is settled on, onDrag with each one passed on the way there and with null when it ends without. */
+export function openColourPicker(anchor: HTMLElement, value: string, onPick: (hex: string) => void, onDismiss?: () => void, onDrag?: (hex: string | null) => void) {
   open?.close();
   let [hue, sat, val] = hexToHsv(normaliseHex(value) ?? '#000000');
   let current = normaliseHex(value) ?? '#000000';
@@ -75,12 +90,16 @@ export function openColourPicker(anchor: HTMLElement, value: string, onPick: (he
     favBtn.textContent = read(FAV).includes(current) ? '★' : '☆';
   };
 
+  let dragging = false;
+  const drag = () => { dragging = true; paint(); onDrag?.(current); };
+
   const choose = (colour: string, closeAfter = false) => {
+    dragging = false;
     [hue, sat, val] = hexToHsv(colour);
     hueBar.value = String(Math.round(hue));
     paint();
     onPick(colour);
-    write(RECENT, [colour, ...read(RECENT).filter(c => c !== colour)].slice(0, 12));
+    remember(colour);
     drawLists();
     if (closeAfter) close(true);
   };
@@ -102,7 +121,7 @@ export function openColourPicker(anchor: HTMLElement, value: string, onPick: (he
     const r = field.getBoundingClientRect();
     sat = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
     val = 1 - Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
-    paint();
+    drag();
   };
   field.addEventListener('pointerdown', e => {
     field.setPointerCapture(e.pointerId);
@@ -123,7 +142,7 @@ export function openColourPicker(anchor: HTMLElement, value: string, onPick: (he
     paint();
     onPick(current);
   });
-  hueBar.addEventListener('input', () => { hue = +hueBar.value; paint(); });
+  hueBar.addEventListener('input', () => { hue = +hueBar.value; drag(); });
   hueBar.addEventListener('change', () => choose(current));
   hex.addEventListener('change', () => { const c = normaliseHex(hex.value); if (c) choose(c); else hex.value = current; });
   hex.addEventListener('keydown', e => { e.stopPropagation(); if (e.key === 'Enter') { const c = normaliseHex(hex.value); if (c) choose(c, true); } });
@@ -141,13 +160,10 @@ export function openColourPicker(anchor: HTMLElement, value: string, onPick: (he
     drawLists();
   });
 
-  const Dropper = (window as unknown as { EyeDropper?: new () => { open(): Promise<{ sRGBHex: string }> } }).EyeDropper;
-  const dropper = Dropper ? h('button', {
+  const dropper = dropperOf() ? h('button', {
     class: 'icon-btn small', title: 'Pick a colour from anywhere on screen', 'aria-label': 'Pick a colour from the screen',
-    onclick: async () => {
-      try { const r = await new Dropper().open(); const c = normaliseHex(r.sRGBHex); if (c) choose(c); } catch { /* Cancelled. */ }
-    },
-  }, icon('marker', 14)) : null;
+    onclick: safe(async () => { const c = await pickFromScreen(); if (c) choose(c); }, 'The eyedropper'),
+  }, icon('eyedropper', 14)) : null;
 
   const panel = h('div', { class: 'popover colour-popover', role: 'dialog', 'aria-label': 'Choose a colour' },
     field, hueBar,
@@ -160,6 +176,7 @@ export function openColourPicker(anchor: HTMLElement, value: string, onPick: (he
     document.removeEventListener('pointerdown', outside, true);
     document.removeEventListener('keydown', key, true);
     open = null;
+    if (dragging) onDrag?.(null);
     if (returnFocus) onDismiss?.();
   }
   const outside = (e: Event) => { if (!panel.contains(e.target as Node) && !anchor.contains(e.target as Node)) close(); };
@@ -185,10 +202,10 @@ export function placeNear(panel: HTMLElement, anchor: HTMLElement) {
 }
 
 /** A small button showing a colour. Clicking it opens the picker. */
-export function colourButton(value: string, onPick: (hex: string) => void, label = 'Choose a colour'): HTMLButtonElement {
+export function colourButton(value: string, onPick: (hex: string) => void, label = 'Choose a colour', onDrag?: (hex: string | null) => void): HTMLButtonElement {
   const btn: HTMLButtonElement = h('button', {
     class: 'colour-btn', title: label, 'aria-label': label, style: { background: value },
-    onclick: () => openColourPicker(btn, btn.dataset.value ?? value, c => { btn.dataset.value = c; btn.style.background = c; onPick(c); }),
+    onclick: () => openColourPicker(btn, btn.dataset.value ?? value, c => { btn.dataset.value = c; btn.style.background = c; onPick(c); }, undefined, onDrag),
   });
   btn.dataset.value = value;
   return btn;

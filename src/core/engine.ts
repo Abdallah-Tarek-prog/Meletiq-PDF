@@ -26,13 +26,21 @@ const BASE_OPTIONS = {
 };
 
 class BlobTransport extends PDFDataRangeTransport {
-  constructor(private blob: Blob) {
+  /** A part could not be read, so what the engine has of the file is not all real. */
+  failed = false;
+  constructor(public blob: Blob) {
     super(blob.size, null as unknown as Uint8Array);
   }
   override requestDataRange(begin: number, end: number) {
-    this.blob.slice(begin, end).arrayBuffer().then(
+    const from = this.blob;
+    from.slice(begin, end).arrayBuffer().then(
       buf => this.onDataRange(begin, new Uint8Array(buf)),
-      () => this.onDataRange(begin, new Uint8Array(end - begin)),
+      () => {
+        // A safe copy may have taken its place meanwhile.
+        if (this.blob !== from) { this.requestDataRange(begin, end); return; }
+        this.failed = true;
+        this.onDataRange(begin, new Uint8Array(end - begin));
+      },
     );
   }
 }
@@ -41,6 +49,10 @@ export interface OpenedPdf {
   pdf: PDFDocumentProxy;
   password?: string;
   close(): Promise<void>;
+  /** Reads the rest of the file from this copy, which must have the same bytes. */
+  readFrom(blob: Blob): void;
+  /** False once a part of the file could not be read, as when another program changed it. */
+  intact(): boolean;
 }
 
 export class PdfOpenError extends Error {
@@ -52,7 +64,8 @@ export type AskPassword = (retry: boolean) => Promise<string | null>;
 /** Opens a PDF. Every failure becomes a clear message instead of a crash. */
 export async function openPdf(blob: Blob, askPassword?: AskPassword, signal?: AbortSignal): Promise<OpenedPdf> {
   if (blob.size === 0) throw new PdfOpenError('This file is empty.', 'empty');
-  const task = getDocument({ ...BASE_OPTIONS, range: new BlobTransport(blob) } as Parameters<typeof getDocument>[0]);
+  const transport = new BlobTransport(blob);
+  const task = getDocument({ ...BASE_OPTIONS, range: transport } as Parameters<typeof getDocument>[0]);
   const abort = () => { void task.destroy(); };
   signal?.addEventListener('abort', abort, { once:true });
   let password: string | undefined;
@@ -65,7 +78,7 @@ export async function openPdf(blob: Blob, askPassword?: AskPassword, signal?: Ab
   };
   try {
     const pdf = await task.promise;
-    return { pdf, password, close: () => { signal?.removeEventListener('abort',abort); return shutDown(task); } };
+    return { pdf, password, close: () => { signal?.removeEventListener('abort',abort); return shutDown(task); }, readFrom: b => { transport.blob = b; }, intact: () => !transport.failed };
   } catch (err) {
     signal?.removeEventListener('abort',abort);
     void task.destroy();
@@ -94,7 +107,7 @@ async function shutDown(task: ReturnType<typeof getDocument>): Promise<void> {
 export const isCancelled = (err: unknown): boolean =>
   err instanceof RenderingCancelledException || (err as Error)?.name === 'RenderingCancelledException';
 
-function multiply(a: number[], b: number[]): number[] {
+export function multiply(a: number[], b: number[]): number[] {
   return [
     a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
     a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
@@ -102,7 +115,7 @@ function multiply(a: number[], b: number[]): number[] {
   ];
 }
 
-function invert(m: number[]): number[] {
+export function invert(m: number[]): number[] {
   const d = m[0] * m[3] - m[1] * m[2];
   return [m[3] / d, -m[1] / d, -m[2] / d, m[0] / d, (m[2] * m[5] - m[4] * m[3]) / d, (m[4] * m[1] - m[5] * m[0]) / d];
 }
@@ -117,7 +130,7 @@ export function renderToCanvas(
   pixelScale: number,
   offset: { x: number; y: number } = { x: 0, y: 0 },
   ocg?: Promise<unknown>,
-  storage = true,
+  storage: boolean | 'content' = true,
 ): RenderHandle {
   if (!pdfPage) {
     const ctx = canvas.getContext('2d', { alpha: false })!;
@@ -135,7 +148,8 @@ export function renderToCanvas(
     canvas,
     viewport: engineVp,
     transform: transform as [number, number, number, number, number, number],
-    annotationMode: storage ? AnnotationMode.ENABLE_STORAGE : AnnotationMode.ENABLE,
+    // 'content' is the page alone, without anything placed on it.
+    annotationMode: storage === 'content' ? AnnotationMode.DISABLE : storage ? AnnotationMode.ENABLE_STORAGE : AnnotationMode.ENABLE,
     optionalContentConfigPromise: ocg as never,
   });
   return { promise: task.promise, cancel: () => task.cancel() };
